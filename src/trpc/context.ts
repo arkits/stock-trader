@@ -1,7 +1,8 @@
 import type { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
+import type { App } from "../app";
 
-// Filled in by the API task; the shell only needs a context type to mount tRPC.
-export type Context = Record<string, never>;
+/** Every procedure gets the whole app: its dependencies and the runner. */
+export type Context = App;
 
 export function createFetchContext(ctx: Context) {
   return function (_opts: FetchCreateContextFnOptions): Context {
