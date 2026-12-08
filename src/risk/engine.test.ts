@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import type { Position } from "../alpaca/types";
+import { RISK_DEFAULTS } from "../config";
+import type { Intent } from "../decider/types";
+import { TEST_FIELDS } from "../testing";
+import type { Thesis, ThesisFields } from "../thesis/types";
+import { type RiskInput, evaluate } from "./engine";
+
+const thesis = (fields: Partial<ThesisFields> = {}, over: Partial<Thesis> = {}): Thesis => ({
+  id: 7, symbol: "XYZ", status: "watching", createdAt: "2026-12-08T15:00:00.000Z", closedAt: null, closeReason: null, currentVersion: 1,
+  catalystPrice: 100, entryPrice: null, entryStopPrice: null, enteredAt: null, qty: 0, adds: 0, exitPrice: null,
+  current: { ...TEST_FIELDS, stopPrice: 96, entryMaxPrice: 101, confidence: 0.7, ...fields }, ...over,
+});
+const active = (fields: Partial<ThesisFields> = {}, over: Partial<Thesis> = {}) =>
+  thesis(fields, { status: "active", entryPrice: 100, entryStopPrice: 96, qty: 20, enteredAt: "2026-12-08T15:00:00.000Z", ...over });
+const intent = (action: Intent["action"], trimFraction: number | null = null): Intent => ({
+  thesisId: 7, symbol: "XYZ", action, trimFraction, reason: "r", source: "review", closeReason: action === "exit" ? "thesis_exit" : null,
+});
+const position = (symbol: string, qty: number, price = 100): Position => ({
+  symbol, qty, avgEntryPrice: price, marketValue: qty * price, currentPrice: price, unrealizedPlPct: 0,
+});
+const base: RiskInput = {
+  intent: intent("enter"), thesis: thesis(), price: 100,
+  account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions: [], committedCash: 0,
+  entriesToday: 0, stoppedOutRecently: false, minutesToClose: 120, settings: RISK_DEFAULTS,
+};
+const rule = (input: RiskInput) => {
+  const d = evaluate(input);
+  return d.ok ? `ok:${d.qty}` : d.rule;
+};
+const withAccount = (over: Partial<RiskInput["account"]>): RiskInput => ({ ...base, account: { ...base.account, ...over } });
+
+test("base enter: 50 shares at 100.20", () => {
+  expect(evaluate(base)).toEqual({ ok: true, side: "buy", qty: 50, limitPrice: 100.2 });
+});
+
+test("risk-limited: stop 90 → floor(500 / 10) = 50; stop 99 → cap by position 50; price 400 stop 380 → min(12, 25) = 12", () => {
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 90 }) })).toBe("ok:50");
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 99 }) })).toBe("ok:50");
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 92 }) })).toBe("ok:50");
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 85 }), price: 94 })).toBe("ok:53");
+  expect(evaluate({ ...base, price: 400, thesis: thesis({ stopPrice: 380, entryMaxPrice: 404 }) })).toEqual({
+    ok: true, side: "buy", qty: 12, limitPrice: 400.8,
+  });
+  expect(rule({ ...base, price: 20, thesis: thesis({ stopPrice: 18, entryMaxPrice: 21 }) })).toBe("ok:250");
+});
+
+test("limit never exceeds entryMaxPrice", () => {
+  expect(evaluate({ ...base, thesis: thesis({ entryMaxPrice: 100.1 }) })).toMatchObject({ ok: true, limitPrice: 100.1 });
+});
+
+test("price above entryMaxPrice → price_above_entry_max", () => {
+  expect(evaluate({ ...base, price: 101.5, thesis: thesis({ stopPrice: 97 }) })).toMatchObject({ ok: false, rule: "price_above_entry_max" });
+  expect(rule({ ...base, price: 101, thesis: thesis({ stopPrice: 97 }) })).toBe("ok:49");
+});
+
+test("stop 99.5 → stop_invalid; stop 89 → stop_invalid; stop 101 → stop_invalid", () => {
+  for (const stopPrice of [99.5, 89, 101]) expect(rule({ ...base, thesis: thesis({ stopPrice }) })).toBe("stop_invalid");
+});
+
+test("equity 98000 vs lastEquity 100000 → daily_loss_limit; 98001 passes", () => {
+  expect(rule(withAccount({ equity: 98_000 }))).toBe("daily_loss_limit");
+  expect(rule(withAccount({ equity: 98_001 }))).toBe("ok:49");
+});
+
+test("minutesToClose 29 → entry_cutoff; 30 passes; null → entry_cutoff", () => {
+  expect(rule({ ...base, minutesToClose: 29 })).toBe("entry_cutoff");
+  expect(rule({ ...base, minutesToClose: 30 })).toBe("ok:50");
+  expect(rule({ ...base, minutesToClose: null })).toBe("entry_cutoff");
+});
+
+test("entriesToday 4 → max_entries_per_day", () => {
+  expect(rule({ ...base, entriesToday: 4 })).toBe("max_entries_per_day");
+  expect(rule({ ...base, entriesToday: 3 })).toBe("ok:50");
+});
+
+test("8 positions → max_open_positions; fractional dust does not count", () => {
+  const eight = Array.from({ length: 8 }, (_, i) => position(`P${i}`, 1));
+  expect(rule({ ...base, positions: eight })).toBe("max_open_positions");
+  expect(rule({ ...base, positions: [...eight.slice(0, 7), position("DUST", 0.14)] })).toBe("ok:50");
+});
+
+test("stoppedOutRecently → cooldown", () => {
+  expect(rule({ ...base, stoppedOutRecently: true })).toBe("cooldown");
+});
+
+test("confidence 0.59 → min_confidence", () => {
+  expect(rule({ ...base, thesis: thesis({ confidence: 0.59 }) })).toBe("min_confidence");
+  expect(rule({ ...base, thesis: thesis({ confidence: 0.6 }) })).toBe("ok:50");
+});
+
+test("invested 58000 leaves room for floor(2000 / 100) = 20 shares", () => {
+  expect(rule({ ...base, positions: [position("BIG", 580)] })).toBe("ok:20");
+});
+
+test("invested 60000 → max_invested", () => {
+  expect(rule({ ...base, positions: [position("BIG", 600)] })).toBe("max_invested");
+});
+
+test("cash 1000 → floor(1000 / 100.2) = 9 shares; cash 50 → insufficient_cash", () => {
+  expect(rule(withAccount({ cash: 1000 }))).toBe("ok:9");
+  expect(rule(withAccount({ cash: 50 }))).toBe("insufficient_cash");
+});
+
+test("committedCash reduces both headroom and cash", () => {
+  expect(rule({ ...base, committedCash: 59_000 })).toBe("ok:10");
+  expect(rule({ ...withAccount({ cash: 60_000 }), committedCash: 59_500 })).toBe("ok:4");
+  expect(rule({ ...base, committedCash: 60_000 })).toBe("max_invested");
+});
+
+test("price 60000 → zero_size", () => {
+  expect(rule({ ...base, price: 60_000, thesis: thesis({ stopPrice: 57_600, entryMaxPrice: 61_000 }) })).toBe("zero_size");
+});
+
+test("add tops up to target minus held; a second add → add_limit", () => {
+  const add = { ...base, intent: intent("add"), positions: [position("XYZ", 20)] };
+  expect(evaluate({ ...add, thesis: active() })).toEqual({ ok: true, side: "buy", qty: 30, limitPrice: 100.2 });
+  expect(rule({ ...add, thesis: active({}, { adds: 1 }) })).toBe("add_limit");
+  expect(rule({ ...add, thesis: active(), positions: [position("XYZ", 50)] })).toBe("zero_size");
+  expect(rule({ ...add, thesis: active(), entriesToday: 4, stoppedOutRecently: true })).toBe("ok:30");
+});
+
+test("trim 0.5 of 11 shares sells 5; trim 0.01 sells 1; trim 1.0 is a full exit", () => {
+  const held = { ...base, thesis: active({}, { qty: 11 }), positions: [position("XYZ", 11)] };
+  expect(evaluate({ ...held, intent: intent("trim", 0.5) })).toEqual({ ok: true, side: "sell", qty: 5, isFullExit: false });
+  expect(evaluate({ ...held, intent: intent("trim", 0.01) })).toEqual({ ok: true, side: "sell", qty: 1, isFullExit: false });
+  expect(evaluate({ ...held, intent: intent("trim", 1) })).toEqual({ ok: true, side: "sell", qty: 11, isFullExit: true });
+  expect(evaluate({ ...held, intent: intent("trim", 0.5), positions: [position("XYZ", 1)] })).toEqual({ ok: true, side: "sell", qty: 1, isFullExit: true });
+});
+
+test("exit sells the whole position with isFullExit", () => {
+  expect(evaluate({ ...base, intent: intent("exit"), thesis: active(), positions: [position("XYZ", 20.4)] })).toEqual({
+    ok: true, side: "sell", qty: 20, isFullExit: true,
+  });
+});
+
+test("exit or trim with no position → no_position", () => {
+  expect(rule({ ...base, intent: intent("exit"), thesis: active() })).toBe("no_position");
+  expect(rule({ ...base, intent: intent("trim", 0.5), thesis: active(), positions: [position("XYZ", 0.4)] })).toBe("no_position");
+  expect(rule({ ...base, intent: intent("exit"), thesis: active(), positions: [position("OTHER", 5)] })).toBe("no_position");
+});
+
+test("price null → no_price for buys; a sell does not need a price", () => {
+  expect(rule({ ...base, price: null })).toBe("no_price");
+  expect(rule({ ...base, price: 0 })).toBe("no_price");
+  expect(rule({ ...base, price: null, intent: intent("exit"), thesis: active(), positions: [position("XYZ", 20)] })).toBe("ok:20");
+});
+
+test("exits pass even when the daily loss limit is hit", () => {
+  const bad = { ...withAccount({ equity: 90_000 }), minutesToClose: 5, positions: [position("XYZ", 20)], thesis: active() };
+  expect(rule({ ...bad, intent: intent("exit") })).toBe("ok:20");
+  expect(rule({ ...bad, intent: intent("trim", 0.5) })).toBe("ok:10");
+  expect(rule({ ...bad, intent: intent("add") })).toBe("daily_loss_limit");
+});
+
+test("an intent that does not fit the thesis state → thesis_state", () => {
+  expect(rule({ ...base, thesis: active() })).toBe("thesis_state");
+  expect(rule({ ...base, thesis: thesis({}, { status: "closed" }) })).toBe("thesis_state");
+  expect(rule({ ...base, intent: intent("add") })).toBe("thesis_state");
+  expect(rule({ ...base, intent: intent("exit"), positions: [position("XYZ", 5)] })).toBe("thesis_state");
+});
+
+test("the first failing rule wins, in the documented order", () => {
+  const everythingWrong: RiskInput = {
+    ...withAccount({ equity: 90_000, cash: 0 }), minutesToClose: 5, entriesToday: 9, stoppedOutRecently: true,
+    thesis: thesis({ confidence: 0.1, stopPrice: 150, entryMaxPrice: 50 }),
+  };
+  expect(rule(everythingWrong)).toBe("daily_loss_limit");
+  expect(rule({ ...everythingWrong, account: { ...everythingWrong.account, equity: 100_000 } })).toBe("entry_cutoff");
+  expect(rule({ ...base, thesis: thesis({ confidence: 0.1, entryMaxPrice: 50 }) })).toBe("min_confidence");
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 150, entryMaxPrice: 50 }) })).toBe("price_above_entry_max");
+});
+
+test("every rejection explains itself", () => {
+  const d = evaluate({ ...base, thesis: thesis({ stopPrice: 99.5 }) });
+  expect(d).toMatchObject({ ok: false, rule: "stop_invalid" });
+  expect(!d.ok && d.detail).toMatch(/99\.5/);
+});

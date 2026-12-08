@@ -1,0 +1,122 @@
+import type { Account, Position } from "../alpaca/types";
+import type { RiskSettings } from "../config";
+import type { Intent } from "../decider/types";
+import type { Thesis } from "../thesis/types";
+
+export type RuleName =
+  | "thesis_state"
+  | "no_price"
+  | "no_position"
+  | "daily_loss_limit"
+  | "entry_cutoff"
+  | "max_entries_per_day"
+  | "max_open_positions"
+  | "cooldown"
+  | "min_confidence"
+  | "stop_invalid"
+  | "price_above_entry_max"
+  | "max_invested"
+  | "insufficient_cash"
+  | "zero_size"
+  | "add_limit";
+
+export type RiskInput = {
+  intent: Intent;
+  thesis: Thesis;
+  /** Latest price of the symbol. */
+  price: number | null;
+  account: Account;
+  positions: Position[];
+  /** Cost of buys already approved earlier in this run. */
+  committedCash: number;
+  /** Entries filled since today's open. */
+  entriesToday: number;
+  /** A thesis on this symbol was stopped out within the cooldown. */
+  stoppedOutRecently: boolean;
+  minutesToClose: number | null;
+  settings: RiskSettings;
+};
+
+export type RiskDecision =
+  | { ok: true; side: "buy"; qty: number; limitPrice: number }
+  | { ok: true; side: "sell"; qty: number; isFullExit: boolean }
+  | { ok: false; rule: RuleName; detail: string };
+
+const EPS = 1e-9;
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const reject = (rule: RuleName, detail: string): RiskDecision => ({ ok: false, rule, detail });
+const usd = (n: number): string => `$${n.toFixed(2)}`;
+
+/**
+ * Turns a proposal into a sized order or a rejection naming the rule that stopped it.
+ * Pure: everything it needs is in the input. The model never chooses size; this function does.
+ */
+export function evaluate(input: RiskInput): RiskDecision {
+  const { intent, thesis, account, settings: s } = input;
+  const held = Math.floor(input.positions.find((p) => p.symbol === intent.symbol)?.qty ?? 0);
+
+  const wantsStatus = intent.action === "enter" ? "watching" : "active";
+  if (thesis.status !== wantsStatus) {
+    return reject("thesis_state", `${intent.action} needs a ${wantsStatus} thesis, this one is ${thesis.status}`);
+  }
+
+  // Sells only need something to sell. Nothing here may stand between the bot and getting out.
+  if (intent.action === "exit" || intent.action === "trim") {
+    if (held < 1) return reject("no_position", `no whole share of ${intent.symbol} is held`);
+    if (intent.action === "exit") return { ok: true, side: "sell", qty: held, isFullExit: true };
+    const qty = Math.max(1, Math.floor(held * (intent.trimFraction ?? 0)));
+    return qty >= held ? { ok: true, side: "sell", qty: held, isFullExit: true } : { ok: true, side: "sell", qty, isFullExit: false };
+  }
+
+  const isEnter = intent.action === "enter";
+  const price = input.price;
+  if (price === null || !(price > 0)) return reject("no_price", `no current price for ${intent.symbol}`);
+
+  const lossFloor = account.lastEquity * (1 - s.dailyLossLimitPct);
+  if (account.equity <= lossFloor + EPS) {
+    return reject("daily_loss_limit", `equity ${usd(account.equity)} is at or below ${usd(lossFloor)}, ${s.dailyLossLimitPct * 100}% under the previous close`);
+  }
+  if (input.minutesToClose === null || input.minutesToClose < s.entryCutoffMinutes) {
+    return reject("entry_cutoff", `${input.minutesToClose ?? "unknown"} minutes to the close, entries stop at ${s.entryCutoffMinutes}`);
+  }
+  if (isEnter && input.entriesToday >= s.maxEntriesPerDay) {
+    return reject("max_entries_per_day", `${input.entriesToday} entries today, the limit is ${s.maxEntriesPerDay}`);
+  }
+  const openPositions = input.positions.filter((p) => p.qty >= 1).length;
+  if (isEnter && openPositions >= s.maxOpenPositions) {
+    return reject("max_open_positions", `${openPositions} positions open, the limit is ${s.maxOpenPositions}`);
+  }
+  if (isEnter && input.stoppedOutRecently) {
+    return reject("cooldown", `${intent.symbol} was stopped out within ${s.cooldownTradingDays} trading day(s)`);
+  }
+  const { confidence, stopPrice, entryMaxPrice } = thesis.current;
+  if (confidence < s.minConfidence) return reject("min_confidence", `confidence ${confidence} is below ${s.minConfidence}`);
+  if (!isEnter && thesis.adds >= 1) return reject("add_limit", "this thesis has already been added to once");
+  if (price > entryMaxPrice + EPS) return reject("price_above_entry_max", `price ${usd(price)} is above the thesis maximum ${usd(entryMaxPrice)}`);
+
+  const lowestStop = price * (1 - s.maxStopPct);
+  const highestStop = price * (1 - s.minStopPct);
+  if (stopPrice < lowestStop - EPS || stopPrice > highestStop + EPS) {
+    return reject("stop_invalid", `stop ${stopPrice} must be between ${usd(lowestStop)} and ${usd(highestStop)} for a price of ${usd(price)}`);
+  }
+
+  const byPosition = Math.floor((account.equity * s.maxPositionPct) / price + EPS);
+  const byRisk = Math.floor((account.equity * s.riskPerTradePct) / (price - stopPrice) + EPS);
+  const target = Math.min(byPosition, byRisk) - (isEnter ? 0 : held);
+
+  const invested = input.positions.reduce((sum, p) => sum + p.marketValue, 0);
+  const headroom = Math.floor((account.equity * s.maxInvestedPct - invested - input.committedCash) / price + EPS);
+  if (headroom <= 0) {
+    return reject("max_invested", `${usd(invested + input.committedCash)} invested or committed, the limit is ${usd(account.equity * s.maxInvestedPct)}`);
+  }
+  const limitPrice = Math.min(round2(price * (1 + s.entryLimitBufferPct)), entryMaxPrice);
+  const affordable = Math.floor((account.cash - input.committedCash) / limitPrice + EPS);
+  if (affordable <= 0) {
+    return reject("insufficient_cash", `${usd(account.cash - input.committedCash)} of cash left, one share costs ${usd(limitPrice)}`);
+  }
+  const qty = Math.min(target, headroom, affordable);
+  if (qty <= 0) {
+    return reject("zero_size", `position limit allows ${byPosition} shares and risk limit ${byRisk}${isEnter ? "" : `, ${held} already held`}`);
+  }
+  return { ok: true, side: "buy", qty, limitPrice };
+}
