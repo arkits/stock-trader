@@ -1,0 +1,145 @@
+import { expect, test } from "bun:test";
+import type { TradeGate } from "../execution/executor";
+import { OPEN, execSetup } from "../execution/testing";
+import { getOpenThesisBySymbol, listTheses, reviseThesis } from "../thesis/store";
+import { reconcile } from "./reconcile";
+
+const buy = (qty: number) => ({ ok: true as const, side: "buy" as const, qty, limitPrice: 100.2 });
+const later = "2026-12-08T15:15:00.000Z";
+
+test("a filled stop closes the thesis as stop at the fill price", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(50);
+  const stop = s.openStops()[0]!;
+  Object.assign(stop, { status: "filled", filledQty: 50, filledAvgPrice: 95.8, filledAt: "2026-12-08T15:07:00.000Z" });
+  s.fake.state.positions = [];
+  s.alerts.length = 0;
+  s.clock.t = new Date(later);
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "stop", exitPrice: 95.8, qty: 0, closedAt: later });
+  expect(s.rows().find((r) => r.role === "stop")).toMatchObject({ status: "filled", filledQty: 50, filledAvgPrice: 95.8 });
+  expect(s.alerts.map((a) => a.title)).toEqual(["Stopped out: sold 50 XYZ @ 95.80"]);
+  expect(s.submitted.length).toBe(2);
+});
+
+test("a vanished position with no stop fill closes the thesis as manual", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(50);
+  s.fake.state.positions = [];
+  s.openStops()[0]!.status = "canceled";
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "manual", exitPrice: null });
+  expect(s.types()).toContain("thesis.closed");
+});
+
+test("an unfilled entry from an earlier run is cancelled and the thesis stays watching", async () => {
+  const s = execSetup();
+  s.fake.state.fillMode = "none";
+  const thesis = s.watch();
+  await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  await reconcile(s.deps, 5, OPEN); // same run: the order is this run's own and is left alone
+  expect(s.cancelled).toEqual([]);
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("canceled");
+  expect(s.rows()).toMatchObject([{ role: "entry", status: "canceled", filledQty: 0 }]);
+  expect(s.thesis(thesis.id).status).toBe("watching");
+  expect(s.types()).toContain("order.cancelled_unfilled");
+});
+
+test("the unfilled remainder of a partial entry is cancelled; the stop still covers the held shares", async () => {
+  const s = execSetup();
+  s.fake.state.fillMode = { partial: 20 };
+  const thesis = s.watch();
+  await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("canceled");
+  expect(s.rows()[0]).toMatchObject({ role: "entry", status: "canceled", filledQty: 20 });
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 20 });
+  expect(s.openStops().map((o) => o.qty)).toEqual([20]);
+  expect(s.submitted.filter((r) => r.type === "stop").length).toBe(1);
+});
+
+test("an entry that filled after its run ended makes the thesis active", async () => {
+  const s = execSetup();
+  s.fake.state.fillMode = "none";
+  const thesis = s.watch();
+  await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  Object.assign(s.brokerOrder(`r5-t${thesis.id}-entry`), { status: "filled", filledQty: 50, filledAvgPrice: 100.1, filledAt: "2026-12-08T15:03:00.000Z" });
+  s.fake.state.positions = [{ symbol: "XYZ", qty: 50, avgEntryPrice: 100.1, marketValue: 5005, currentPrice: 100.1, unrealizedPlPct: 0 }];
+  s.clock.t = new Date(later);
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 50, entryPrice: 100.1, entryStopPrice: 96 });
+  expect(s.cancelled).toEqual([]);
+  expect(s.openStops().map((o) => [o.qty, o.stopPrice])).toEqual([[50, 96]]);
+  expect(s.rows()[0]).toMatchObject({ status: "filled", filledQty: 50, filledAvgPrice: 100.1 });
+});
+
+test("a 2-share position with no thesis is adopted as an active thesis with a stop 8% below price", async () => {
+  const s = execSetup();
+  s.fake.state.positions = [{ symbol: "AAPL", qty: 2, avgEntryPrice: 264.435, marketValue: 696.2, currentPrice: 348.1, unrealizedPlPct: 31.6 }];
+  await reconcile(s.deps, 6, OPEN);
+  const thesis = getOpenThesisBySymbol(s.db, "AAPL")!;
+  expect(thesis).toMatchObject({
+    status: "active", qty: 2, entryPrice: 264.435, entryStopPrice: 320.25, catalystPrice: 348.1,
+    current: {
+      catalyst: "inherited position", rationale: "Position existed before the bot managed it.", horizon: "weeks", reviewBy: "2026-12-15",
+      entryMaxPrice: 348.1, targetPrice: 382.91, stopPrice: 320.25, confidence: 0.5, newsIds: [],
+    },
+  });
+  expect(s.openStops("AAPL").map((o) => [o.qty, o.stopPrice])).toEqual([[2, 320.25]]);
+  expect(s.types()).toContain("thesis.adopted");
+  // The next run sees the thesis and does not adopt again.
+  await reconcile(s.deps, 7, OPEN);
+  expect(listTheses(s.db).length).toBe(1);
+  expect(s.submitted.length).toBe(1);
+});
+
+test("a 0.14-share position is logged as dust and not adopted", async () => {
+  const s = execSetup();
+  s.fake.state.positions = [{ symbol: "NET", qty: 0.1427, avgEntryPrice: 100, marketValue: 28, currentPrice: 199, unrealizedPlPct: 99 }];
+  await reconcile(s.deps, 6, OPEN);
+  await reconcile(s.deps, 7, OPEN);
+  expect(listTheses(s.db)).toEqual([]);
+  expect(s.submitted).toEqual([]);
+  expect(s.events().filter((e) => e.type === "reconcile.dust").map((e) => e.symbol)).toEqual(["NET"]);
+});
+
+test("a fractional position is adopted for its whole shares only", async () => {
+  const s = execSetup();
+  s.fake.state.positions = [{ symbol: "MSFT", qty: 2.6, avgEntryPrice: 400, marketValue: 1300, currentPrice: 500, unrealizedPlPct: 25 }];
+  await reconcile(s.deps, 6, OPEN);
+  expect(getOpenThesisBySymbol(s.db, "MSFT")!.qty).toBe(2);
+  expect(s.openStops("MSFT").map((o) => o.qty)).toEqual([2]);
+});
+
+test("a position that changed size outside the bot updates the thesis and its stop", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(50);
+  const stop = s.openStops()[0]!;
+  stop.status = "canceled"; // the owner cancelled the stop and sold 20 shares by hand
+  s.fake.state.positions[0]!.qty = 30;
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 30 });
+  expect(s.openStops().map((o) => o.qty)).toEqual([30]);
+  expect(s.types()).toContain("reconcile.qty_adjusted");
+});
+
+test("reconcile restores a stop that went missing and replaces one that no longer matches", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(50);
+  reviseThesis(s.db, thesis.id, { stopPrice: 97.5 }, 6, s.clock.t);
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.openStops().map((o) => [o.qty, o.stopPrice])).toEqual([[50, 97.5]]);
+  expect(s.rows().filter((r) => r.role === "stop").map((r) => r.status)).toEqual(["canceled", "accepted"]);
+});
+
+test("under dry_run or the kill switch reconcile still tracks positions but places no stop", async () => {
+  for (const reason of ["dry_run", "kill_switch"] as const) {
+    const s = execSetup();
+    s.fake.state.positions = [{ symbol: "AAPL", qty: 2, avgEntryPrice: 264, marketValue: 696, currentPrice: 348, unrealizedPlPct: 31 }];
+    const gate: TradeGate = { allowed: false, reason };
+    await reconcile(s.deps, 6, gate);
+    expect(getOpenThesisBySymbol(s.db, "AAPL")!.status).toBe("active");
+    expect(s.submitted).toEqual([]);
+  }
+});

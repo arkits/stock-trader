@@ -1,0 +1,119 @@
+import { and, eq, lt, notInArray } from "drizzle-orm";
+import { AlpacaError, type BrokerOrder } from "../alpaca/types";
+import { orders } from "../db/schema";
+import { getSetting, setSetting } from "../db/settings";
+import { DONE_STATUSES, type ExecDeps, type OrderRow, type TradeGate, cancelAndSync, ensureStops, syncOrder } from "../execution/executor";
+import { closeThesis, createThesis, getOpenThesisBySymbol, listTheses, markEntered, setQty } from "../thesis/store";
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const DAY_MS = 86_400_000;
+const ADOPT_STOP_PCT = 0.08;
+const ADOPT_TARGET_PCT = 0.1;
+
+/**
+ * Makes the bot's records agree with the broker before anything is decided:
+ * fills that arrived between runs, stale entries, stop-outs, positions changed by hand, and positions the bot never opened.
+ * The broker is the source of truth for what is held.
+ */
+export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate): Promise<void> {
+  const { db, log, trading } = deps;
+  const now = deps.now();
+  const unfinished = (): OrderRow[] => db.select().from(orders).where(notInArray(orders.status, DONE_STATUSES)).all();
+
+  // 1. Refresh every order that could still have changed, and apply fills the thesis has not seen.
+  for (const row of unfinished()) {
+    let broker: BrokerOrder | null;
+    try {
+      broker = row.alpacaOrderId ? await trading.getOrder(row.alpacaOrderId) : await trading.getOrderByClientId(row.clientOrderId);
+    } catch (err) {
+      if (!(err instanceof AlpacaError) || err.status !== 404) throw err;
+      broker = null;
+    }
+    if (!broker) {
+      db.update(orders).set({ status: "missing" }).where(eq(orders.id, row.id)).run();
+      log.emit({ type: "reconcile.order_missing", level: "warn", symbol: row.symbol, thesisId: row.thesisId, message: `the broker does not know order ${row.clientOrderId}` });
+      continue;
+    }
+    await syncOrder(deps, row, broker);
+  }
+
+  // 2. An entry that did not fill in its own run is not chased: prices have moved, the next review decides again.
+  const stale = db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.side, "buy"), lt(orders.runId, runId), notInArray(orders.status, DONE_STATUSES)))
+    .all();
+  for (const row of stale) {
+    if (!row.alpacaOrderId) continue;
+    const final = await cancelAndSync(deps, await trading.getOrder(row.alpacaOrderId));
+    log.emit({
+      type: "order.cancelled_unfilled", symbol: row.symbol, thesisId: row.thesisId,
+      message: `${row.role} order from run ${row.runId} cancelled with ${Math.floor(final.filledQty)} of ${row.qty} filled`,
+      data: { clientOrderId: row.clientOrderId, filledQty: Math.floor(final.filledQty), qty: row.qty, status: final.status },
+    });
+  }
+
+  const positions = await trading.getPositions();
+  const heldBySymbol = new Map(positions.map((p) => [p.symbol, p]));
+
+  // 3. Active theses against what is really held.
+  for (const thesis of listTheses(db, "active")) {
+    const held = Math.floor(heldBySymbol.get(thesis.symbol)?.qty ?? 0);
+    if (held < 1) {
+      // A stop-out was already applied in step 1. Anything else that emptied the position happened outside the bot.
+      closeThesis(db, thesis.id, "manual", { exitPrice: null, now });
+      log.emit({ type: "thesis.closed", level: "warn", symbol: thesis.symbol, thesisId: thesis.id, message: "the position is gone and no bot order explains it; closed as manual", data: { closeReason: "manual" } });
+    } else if (held !== thesis.qty) {
+      setQty(db, thesis.id, held);
+      log.emit({ type: "reconcile.qty_adjusted", level: "warn", symbol: thesis.symbol, thesisId: thesis.id, message: `thesis had ${thesis.qty} shares, the broker holds ${held}`, data: { was: thesis.qty, now: held } });
+    }
+  }
+
+  // 4. Positions with no active thesis: adopt whole shares, ignore dust.
+  const dust: string[] = [];
+  for (const position of positions) {
+    const held = Math.floor(position.qty);
+    const thesis = getOpenThesisBySymbol(db, position.symbol);
+    if (thesis?.status === "active") continue;
+    if (held < 1) {
+      dust.push(position.symbol);
+      continue;
+    }
+    if (thesis) {
+      // Watched, and now held without a bot order: someone bought it by hand. Manage it under the thesis that exists.
+      markEntered(db, thesis.id, { price: position.avgEntryPrice, qty: held, now });
+      log.emit({ type: "reconcile.qty_adjusted", level: "warn", symbol: position.symbol, thesisId: thesis.id, message: `watched symbol is now held (${held} shares) without a bot order`, data: { was: 0, now: held } });
+      continue;
+    }
+    const price = position.currentPrice;
+    const adopted = createThesis(db, {
+      symbol: position.symbol,
+      runId,
+      catalystPrice: price,
+      now,
+      fields: {
+        catalyst: "inherited position", newsIds: [], rationale: "Position existed before the bot managed it.", horizon: "weeks",
+        reviewBy: new Date(now.getTime() + 7 * DAY_MS).toISOString().slice(0, 10), entryMaxPrice: price,
+        targetPrice: round2(price * (1 + ADOPT_TARGET_PCT)), stopPrice: round2(price * (1 - ADOPT_STOP_PCT)),
+        invalidation: ["The first review finds no reason to keep holding it."], confidence: 0.5,
+      },
+    });
+    markEntered(db, adopted.id, { price: position.avgEntryPrice, qty: held, now });
+    log.emit({
+      type: "thesis.adopted", symbol: position.symbol, thesisId: adopted.id,
+      message: `adopted ${held} shares held outside the bot; stop set ${ADOPT_STOP_PCT * 100}% below the price`,
+      data: { qty: held, avgEntryPrice: position.avgEntryPrice, price, stopPrice: adopted.current.stopPrice },
+    });
+  }
+  // Dust never changes, so it is worth one line a day, not one a run.
+  const today = now.toISOString().slice(0, 10);
+  if (dust.length && getSetting(db, "dust_logged_on") !== today) {
+    for (const symbol of dust) {
+      log.emit({ type: "reconcile.dust", symbol, message: `under one share of ${symbol} is held; ignored`, data: { qty: heldBySymbol.get(symbol)!.qty } });
+    }
+    setSetting(db, "dust_logged_on", today);
+  }
+
+  // 5. Every held position ends the reconcile with the stop its thesis asks for.
+  await ensureStops(deps, runId, gate);
+}
