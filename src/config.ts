@@ -1,299 +1,185 @@
-function getEnv(key: string): string {
-  const v = process.env[key];
-  if (v === undefined || v === "") {
-    throw new Error(`Missing env: ${key}`);
+import { z } from "zod";
+
+export const PAPER_URL = "https://paper-api.alpaca.markets";
+
+export type ProviderName = "openrouter" | "claude-sdk";
+
+export type RiskSettings = {
+  maxPositionPct: number;
+  riskPerTradePct: number;
+  minStopPct: number;
+  maxStopPct: number;
+  maxOpenPositions: number;
+  maxInvestedPct: number;
+  maxEntriesPerDay: number;
+  dailyLossLimitPct: number;
+  minConfidence: number;
+  entryCutoffMinutes: number;
+  cooldownTradingDays: number;
+  watchTtlTradingDays: number;
+  entryLimitBufferPct: number;
+};
+
+export type Config = {
+  alpaca: { keyId: string; secretKey: string; baseUrl: string };
+  dataDir: string;
+  port: number;
+  loopIntervalMinutes: number;
+  dryRun: boolean;
+  llm: {
+    provider: ProviderName;
+    fallbackProvider: ProviderName | null;
+    openRouterApiKey: string | null;
+    claudeOauthToken: string | null;
+    models: Record<ProviderName, { cheap: string; strong: string } | null>;
+  };
+  risk: RiskSettings;
+  discovery: {
+    minPrice: number;
+    minAvgDollarVolume: number;
+    maxTriageCandidates: number;
+    maxDraftsPerRun: number;
+    maxWatching: number;
+    excludeSymbols: string[];
+  };
+  gotify: { url: string | null; token: string | null };
+  dashboardPassword: string | null;
+};
+
+export const RISK_DEFAULTS: RiskSettings = {
+  maxPositionPct: 0.05,
+  riskPerTradePct: 0.005,
+  minStopPct: 0.01,
+  maxStopPct: 0.1,
+  maxOpenPositions: 8,
+  maxInvestedPct: 0.6,
+  maxEntriesPerDay: 4,
+  dailyLossLimitPct: 0.02,
+  minConfidence: 0.6,
+  entryCutoffMinutes: 30,
+  cooldownTradingDays: 1,
+  watchTtlTradingDays: 3,
+  entryLimitBufferPct: 0.002,
+};
+
+type Env = Record<string, string | undefined>;
+
+const blankToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+const str = z.preprocess(blankToUndefined, z.string().trim().optional());
+const provider = z.preprocess(blankToUndefined, z.enum(["openrouter", "claude-sdk"]).optional());
+
+const EnvSchema = z.object({
+  APCA_API_KEY_ID: str,
+  APCA_API_SECRET_KEY: str,
+  APCA_API_BASE_URL: str,
+  DATA_DIR: str,
+  PORT: str,
+  LOOP_INTERVAL_MINUTES: str,
+  DRY_RUN: str,
+  LLM_PROVIDER: provider,
+  LLM_FALLBACK_PROVIDER: provider,
+  OPENROUTER_API_KEY: str,
+  OPENROUTER_MODEL_CHEAP: str,
+  OPENROUTER_MODEL_STRONG: str,
+  CLAUDE_CODE_OAUTH_TOKEN: str,
+  CLAUDE_MODEL_CHEAP: str,
+  CLAUDE_MODEL_STRONG: str,
+  ANTHROPIC_API_KEY: str,
+  GOTIFY_SERVER_URL: str,
+  GOTIFY_APP_TOKEN: str,
+  DASHBOARD_PASSWORD: str,
+  EXCLUDE_SYMBOLS: str,
+});
+
+function required(value: string | undefined, name: string): string {
+  if (!value) throw new Error(`Missing env: ${name}`);
+  return value;
+}
+
+function positiveNumber(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid env ${name}: expected a positive number, got "${value}"`);
+  return n;
+}
+
+const toUpperSnake = (key: string) => key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
+
+export function loadConfig(env: Env = process.env): Config {
+  const e = EnvSchema.parse(env);
+
+  const baseUrl = (e.APCA_API_BASE_URL ?? PAPER_URL).replace(/\/+$/, "");
+  if (baseUrl !== PAPER_URL) {
+    throw new Error(`APCA_API_BASE_URL must be the paper URL ${PAPER_URL}; this bot only trades on paper.`);
   }
-  return v;
-}
 
-function getEnvOptional(key: string, defaultValue: string): string {
-  return process.env[key] ?? defaultValue;
-}
+  const llmProvider: ProviderName = e.LLM_PROVIDER ?? "claude-sdk";
+  const fallbackProvider: ProviderName | null = e.LLM_FALLBACK_PROVIDER ?? null;
+  if (fallbackProvider === llmProvider) {
+    throw new Error("LLM_FALLBACK_PROVIDER must differ from LLM_PROVIDER");
+  }
+  const inUse = new Set<ProviderName>(fallbackProvider ? [llmProvider, fallbackProvider] : [llmProvider]);
 
-function parseCsv(value: string): string[] {
-  return value
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-function parseWeights(
-  value: string | undefined,
-  fallback: Config["trading"]["research"]["weights"]
-): Config["trading"]["research"]["weights"] {
-  if (!value) return fallback;
-  const out = { ...fallback };
-  const pairs = value.split(",").map((s) => s.trim()).filter(Boolean);
-  for (const pair of pairs) {
-    const [k, v] = pair.split("=").map((s) => s.trim());
-    if (!k || v == null) continue;
-    const num = Number.parseFloat(v);
-    if (!Number.isFinite(num)) continue;
-    if (k in out) {
-      (out as Record<string, number>)[k] = num;
+  const models: Config["llm"]["models"] = { openrouter: null, "claude-sdk": null };
+  if (inUse.has("claude-sdk")) {
+    required(e.CLAUDE_CODE_OAUTH_TOKEN, "CLAUDE_CODE_OAUTH_TOKEN");
+    if (e.ANTHROPIC_API_KEY) {
+      throw new Error(
+        "ANTHROPIC_API_KEY is set; it outranks CLAUDE_CODE_OAUTH_TOKEN and would bill an API account. Unset it."
+      );
     }
-  }
-  return out;
-}
-
-function getRiskDefaults(
-  mode: "conservative" | "balanced" | "aggressive"
-): Config["trading"]["research"] {
-  if (mode === "conservative") {
-    return {
-      riskMode: mode,
-      confidenceFloor: 0.7,
-      recencyHalfLifeDays: 14,
-      weights: {
-        fundamentals: 0.35,
-        technicals: 0.15,
-        macro: 0.2,
-        sentiment: 0.1,
-        quality: 0.1,
-        valuation: 0.1,
-      },
-      maxCorrelation: 0.55,
-      sectorCap: 0.3,
-      industryCap: 0.2,
-      minMarketCap: 2_000_000_000,
-      minDollarVolume: 20_000_000,
-      maxDrawdown: 0.35,
-      excludeSectors: [],
-      excludeIndustries: [],
-      excludeSymbols: [],
+    models["claude-sdk"] = {
+      cheap: e.CLAUDE_MODEL_CHEAP ?? "claude-haiku-5-5",
+      strong: e.CLAUDE_MODEL_STRONG ?? "claude-opus-5-5",
     };
   }
-  if (mode === "aggressive") {
-    return {
-      riskMode: mode,
-      confidenceFloor: 0.5,
-      recencyHalfLifeDays: 7,
-      weights: {
-        fundamentals: 0.25,
-        technicals: 0.3,
-        macro: 0.15,
-        sentiment: 0.15,
-        quality: 0.05,
-        valuation: 0.1,
-      },
-      maxCorrelation: 0.75,
-      sectorCap: 0.45,
-      industryCap: 0.35,
-      minMarketCap: 500_000_000,
-      minDollarVolume: 8_000_000,
-      maxDrawdown: 0.5,
-      excludeSectors: [],
-      excludeIndustries: [],
-      excludeSymbols: [],
+  if (inUse.has("openrouter")) {
+    required(e.OPENROUTER_API_KEY, "OPENROUTER_API_KEY");
+    models.openrouter = {
+      cheap: required(e.OPENROUTER_MODEL_CHEAP, "OPENROUTER_MODEL_CHEAP"),
+      strong: required(e.OPENROUTER_MODEL_STRONG, "OPENROUTER_MODEL_STRONG"),
     };
   }
-  return {
-    riskMode: mode,
-    confidenceFloor: 0.6,
-    recencyHalfLifeDays: 10,
-    weights: {
-      fundamentals: 0.3,
-      technicals: 0.25,
-      macro: 0.15,
-      sentiment: 0.1,
-      quality: 0.1,
-      valuation: 0.1,
-    },
-    maxCorrelation: 0.65,
-    sectorCap: 0.35,
-    industryCap: 0.25,
-    minMarketCap: 1_000_000_000,
-    minDollarVolume: 12_000_000,
-    maxDrawdown: 0.4,
-    excludeSectors: [],
-    excludeIndustries: [],
-    excludeSymbols: [],
-  };
-}
 
-export interface Config {
-  alpaca: {
-    keyId: string;
-    secretKey: string;
-    baseUrl: string;
-  };
-  openRouter: {
-    apiKey: string;
-    model: string;
-  };
-  trading: {
-    intervalMinutes: number;
-    dryRun: boolean;
-    symbols: string[];
-    maxOrderNotional?: number;
-    researchMode: boolean;
-    researchSymbolsCap: number;
-    marketConditionSymbols: string[];
-    research: {
-      riskMode: "conservative" | "balanced" | "aggressive";
-      confidenceFloor: number;
-      recencyHalfLifeDays: number;
-      weights: {
-        fundamentals: number;
-        technicals: number;
-        macro: number;
-        sentiment: number;
-        quality: number;
-        valuation: number;
-      };
-      maxCorrelation: number;
-      sectorCap: number;
-      industryCap: number;
-      minMarketCap: number;
-      minDollarVolume: number;
-      maxDrawdown: number;
-      excludeSectors: string[];
-      excludeIndustries: string[];
-      excludeSymbols: string[];
-    };
-  };
-}
-
-export function loadConfig(): Config {
-  const baseUrl = getEnvOptional(
-    "APCA_API_BASE_URL",
-    "https://paper-api.alpaca.markets"
-  );
-  const riskMode = getEnvOptional("RISK_MODE", "balanced").toLowerCase();
-  const resolvedRiskMode =
-    riskMode === "conservative" || riskMode === "aggressive"
-      ? (riskMode as "conservative" | "aggressive")
-      : "balanced";
-  const riskDefaults = getRiskDefaults(resolvedRiskMode);
+  const risk = { ...RISK_DEFAULTS };
+  for (const key of Object.keys(RISK_DEFAULTS) as (keyof RiskSettings)[]) {
+    const name = `RISK_${toUpperSnake(key)}`;
+    risk[key] = positiveNumber(blankToUndefined(env[name]) as string | undefined, RISK_DEFAULTS[key], name);
+  }
 
   return {
     alpaca: {
-      keyId: getEnv("APCA_API_KEY_ID"),
-      secretKey: getEnv("APCA_API_SECRET_KEY"),
-      baseUrl: baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl,
+      keyId: required(e.APCA_API_KEY_ID, "APCA_API_KEY_ID"),
+      secretKey: required(e.APCA_API_SECRET_KEY, "APCA_API_SECRET_KEY"),
+      baseUrl,
     },
-    openRouter: {
-      apiKey: getEnv("OPENROUTER_API_KEY"),
-      model: getEnvOptional("OPENROUTER_MODEL", "openai/gpt-4o"),
+    dataDir: e.DATA_DIR ?? "data",
+    port: positiveNumber(e.PORT, 4108, "PORT"),
+    loopIntervalMinutes: positiveNumber(e.LOOP_INTERVAL_MINUTES, 15, "LOOP_INTERVAL_MINUTES"),
+    dryRun: (e.DRY_RUN ?? "true").toLowerCase() !== "false",
+    llm: {
+      provider: llmProvider,
+      fallbackProvider,
+      openRouterApiKey: e.OPENROUTER_API_KEY ?? null,
+      claudeOauthToken: e.CLAUDE_CODE_OAUTH_TOKEN ?? null,
+      models,
     },
-    trading: {
-      intervalMinutes: Math.max(
-        1,
-        parseInt(getEnvOptional("TRADING_INTERVAL_MINUTES", "60"), 10) || 60
-      ),
-      dryRun: getEnvOptional("DRY_RUN", "true").toLowerCase() === "true",
-      symbols: parseCsv(getEnvOptional("SYMBOLS", "AAPL,GOOGL,MSFT")).map((s) =>
-        s.toUpperCase()
-      ),
-      maxOrderNotional: process.env.MAX_ORDER_NOTIONAL
-        ? parseFloat(process.env.MAX_ORDER_NOTIONAL)
-        : undefined,
-      researchMode: getEnvOptional("RESEARCH_MODE", "false").toLowerCase() === "true",
-      researchSymbolsCap: Math.max(
-        0,
-        parseInt(getEnvOptional("RESEARCH_SYMBOLS_CAP", "10"), 10) || 10
-      ),
-      marketConditionSymbols: parseCsv(
-        getEnvOptional("MARKET_CONDITION_SYMBOLS", "SPY,QQQ")
-      ).map((s) => s.toUpperCase()),
-      research: {
-        ...riskDefaults,
-        confidenceFloor: clamp(
-          parseFloat(
-            getEnvOptional(
-              "RESEARCH_CONFIDENCE_FLOOR",
-              String(riskDefaults.confidenceFloor)
-            )
-          ),
-          0,
-          1
-        ),
-        recencyHalfLifeDays: Math.max(
-          1,
-          parseInt(
-            getEnvOptional(
-              "RESEARCH_RECENCY_HALF_LIFE_DAYS",
-              String(riskDefaults.recencyHalfLifeDays)
-            ),
-            10
-          ) || riskDefaults.recencyHalfLifeDays
-        ),
-        weights: parseWeights(process.env.RESEARCH_WEIGHTS, riskDefaults.weights),
-        maxCorrelation: clamp(
-          parseFloat(
-            getEnvOptional(
-              "RESEARCH_MAX_CORRELATION",
-              String(riskDefaults.maxCorrelation)
-            )
-          ),
-          0,
-          1
-        ),
-        sectorCap: clamp(
-          parseFloat(
-            getEnvOptional("RESEARCH_SECTOR_CAP", String(riskDefaults.sectorCap))
-          ),
-          0,
-          1
-        ),
-        industryCap: clamp(
-          parseFloat(
-            getEnvOptional(
-              "RESEARCH_INDUSTRY_CAP",
-              String(riskDefaults.industryCap)
-            )
-          ),
-          0,
-          1
-        ),
-        minMarketCap: Math.max(
-          0,
-          parseFloat(
-            getEnvOptional(
-              "RESEARCH_MIN_MARKET_CAP",
-              String(riskDefaults.minMarketCap)
-            )
-          )
-        ),
-        minDollarVolume: Math.max(
-          0,
-          parseFloat(
-            getEnvOptional(
-              "RESEARCH_MIN_DOLLAR_VOLUME",
-              String(riskDefaults.minDollarVolume)
-            )
-          )
-        ),
-        maxDrawdown: clamp(
-          parseFloat(
-            getEnvOptional(
-              "RESEARCH_MAX_DRAWDOWN",
-              String(riskDefaults.maxDrawdown)
-            )
-          ),
-          0,
-          1
-        ),
-        excludeSectors: parseCsv(getEnvOptional("RESEARCH_EXCLUDE_SECTORS", "")),
-        excludeIndustries: parseCsv(
-          getEnvOptional("RESEARCH_EXCLUDE_INDUSTRIES", "")
-        ),
-        excludeSymbols: parseCsv(
-          getEnvOptional("RESEARCH_EXCLUDE_SYMBOLS", "")
-        ).map((s) => s.toUpperCase()),
-      },
+    risk,
+    discovery: {
+      minPrice: 5,
+      minAvgDollarVolume: 20_000_000,
+      maxTriageCandidates: 15,
+      maxDraftsPerRun: 3,
+      maxWatching: 12,
+      excludeSymbols: (e.EXCLUDE_SYMBOLS ?? "")
+        .split(",")
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
     },
-  };
-}
-
-export type SafeConfig = Pick<Config, "trading">;
-
-export function getSafeConfig(config: Config): SafeConfig {
-  return {
-    trading: config.trading,
+    gotify: {
+      url: e.GOTIFY_SERVER_URL ? e.GOTIFY_SERVER_URL.replace(/\/+$/, "") : null,
+      token: e.GOTIFY_APP_TOKEN ?? null,
+    },
+    dashboardPassword: e.DASHBOARD_PASSWORD ?? null,
   };
 }
