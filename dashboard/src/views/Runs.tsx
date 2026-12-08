@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, morph, usePrefetch } from "@/lib/nav";
 import { Empty, Loading, PageHeader, Problem, RunStatusTag } from "@/components/bits";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -10,6 +10,7 @@ const n = (summary: Record<string, unknown> | null, key: string): string => (typ
 export function Runs() {
   const runs = trpc.runs.list.useInfiniteQuery({ limit: 40 }, { getNextPageParam: (last) => last.nextCursor ?? undefined, refetchInterval: 30_000 });
   const items = runs.data?.pages.flatMap((p) => p.items) ?? [];
+  const prefetch = usePrefetch();
   const head = "h-9 px-2 first:pl-4 last:pr-4";
   const count = "num hidden px-2 py-2 text-right md:table-cell last:pr-4";
   return (
@@ -36,7 +37,7 @@ export function Runs() {
             {items.map((r) => (
               <TableRow key={r.id}>
                 <TableCell className="px-2 py-2 pl-4 whitespace-nowrap">
-                  <Link to={`/runs/${r.id}`} className="num font-semibold hover:text-glow">#{r.id}</Link>
+                  <Link to={`/runs/${r.id}`} onPointerEnter={prefetch.run(r.id)} onFocus={prefetch.run(r.id)} style={morph("run", r.id)} className="num inline-block font-semibold hover:text-glow">#{r.id}</Link>
                   <span className="ml-2 text-muted-foreground">{r.kind}</span>
                 </TableCell>
                 <TableCell className="num px-2 py-2 text-xs whitespace-nowrap">{dateTime(r.scheduledFor)}</TableCell>

@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link } from "@/lib/nav";
 import { clock, day } from "@/lib/format";
 import type { Api } from "@/trpc";
 import { LevelMark } from "./bits";

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { ArrowDownRight, ArrowUpRight, Loader2, Minus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pct } from "@/lib/format";
@@ -16,12 +16,13 @@ export function Delta({ value, digits = 2, className }: { value: number | null |
 }
 
 /** The screen title, with a small context line above it and actions to its right. */
-export function PageHeader({ kicker, title, children }: { kicker?: ReactNode; title: ReactNode; children?: ReactNode }) {
+/** `titleStyle` carries a view-transition-name so the title can morph in from the link that opened the page. */
+export function PageHeader({ kicker, title, titleStyle, children }: { kicker?: ReactNode; title: ReactNode; titleStyle?: CSSProperties; children?: ReactNode }) {
   return (
     <header className="rise mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div className="min-w-0">
         {kicker && <div className="mb-1 text-[13px] text-muted-foreground">{kicker}</div>}
-        <h1 className="text-2xl leading-tight font-semibold tracking-tight sm:text-[28px]">{title}</h1>
+        <h1 className="w-fit text-2xl leading-tight font-semibold tracking-tight sm:text-[28px]" style={titleStyle}>{title}</h1>
       </div>
       {children && <div className="flex flex-wrap items-center gap-1.5">{children}</div>}
     </header>

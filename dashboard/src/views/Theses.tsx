@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, morph, usePrefetch } from "@/lib/nav";
 import { Delta, Empty, Loading, PageHeader, Problem, Section, Tag } from "@/components/bits";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { price, relative, tradeReturn } from "@/lib/format";
@@ -18,6 +18,7 @@ const REASONS: Record<NonNullable<Thesis["closeReason"]>, string> = {
 function ThesisTable({ theses, kind }: { theses: Thesis[]; kind: "active" | "watching" | "closed" }) {
   const head = "h-9 px-2 first:pl-4 last:pr-4";
   const cell = "px-2 py-2.5 first:pl-4 last:pr-4";
+  const prefetch = usePrefetch();
   return (
     <Table>
       <TableHeader>
@@ -37,7 +38,7 @@ function ThesisTable({ theses, kind }: { theses: Thesis[]; kind: "active" | "wat
         {theses.map((t) => (
           <TableRow key={t.id}>
             <TableCell className={cell}>
-              <Link to={`/theses/${t.id}`} className="num text-[15px] font-semibold hover:text-glow">
+              <Link to={`/theses/${t.id}`} onPointerEnter={prefetch.thesis(t.id)} onFocus={prefetch.thesis(t.id)} style={morph("thesis", t.id)} className="num inline-block text-[15px] font-semibold hover:text-glow">
                 {t.symbol}
               </Link>
               <div className="mt-1 line-clamp-1 max-w-md text-xs text-muted-foreground">{t.current.catalyst}</div>

@@ -1,6 +1,7 @@
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
+import { Link, morph } from "@/lib/nav";
 import { Board, Empty, Figure, Loading, PageHeader, Problem, RunStatusTag, Section, Tag } from "@/components/bits";
-import { EventList } from "@/components/EventList";
+import { RunTimeline } from "@/components/RunTimeline";
 import { CallLink } from "@/components/LlmCall";
 import { dateTime, duration } from "@/lib/format";
 import { trpc } from "@/trpc";
@@ -26,7 +27,14 @@ export function RunDetail() {
       </>
     );
   }
-  if (!detail.data) return <Loading />;
+  // The title is known from the address, so it is there at once and can morph in from the runs list.
+  if (!detail.data)
+    return (
+      <>
+        <PageHeader kicker={<Link to="/runs">← Runs</Link>} title={`Run ${id}`} titleStyle={morph("run", id)} />
+        <Loading />
+      </>
+    );
   const { run, events, llmCalls } = detail.data;
   const s = run.summary ?? {};
   const num = (key: string) => (typeof s[key] === "number" ? String(s[key]) : "–");
@@ -41,6 +49,7 @@ export function RunDetail() {
           </>
         }
         title={`Run ${run.id}`}
+        titleStyle={morph("run", run.id)}
       >
         <RunStatusTag status={run.status} />
         {gate && <Tag tone={gate === "open" ? "gain" : "warn"}>{GATES[gate] ?? gate}</Tag>}
@@ -56,8 +65,12 @@ export function RunDetail() {
         <Figure label="Model calls" hint={Number(s.llmFailures) > 0 ? `${num("llmFailures")} failed` : undefined}>{String(llmCalls.length)}</Figure>
       </Board>
 
-      <Section title="Timeline" aside={`${events.length} events, in order`}>
-        {events.length ? <EventList events={events} /> : <Empty>This run logged nothing.</Empty>}
+      <Section title="Timeline" aside={`${events.length} events · ${duration(run.startedAt, run.finishedAt)}`}>
+        {events.length ? (
+          <RunTimeline events={events} startedAt={run.startedAt} finishedAt={run.finishedAt} running={run.status === "running"} />
+        ) : (
+          <Empty>This run logged nothing.</Empty>
+        )}
       </Section>
 
       <Section title="Model calls" aside="open one for its full prompt and answer">

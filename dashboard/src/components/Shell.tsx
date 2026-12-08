@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "@/lib/nav";
 import { Activity, ArrowRight, BookOpen, CornerDownLeft, LayoutDashboard, ListTree, Play, Search, Settings2, ScrollText } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -203,7 +204,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
   return (
     <div className="min-h-dvh pb-12">
-      <header className="sticky top-0 z-40 border-b border-border bg-[#0a0a0c]/70 backdrop-blur-xl">
+      <header className="sticky top-0 z-40 border-b border-border bg-[#0a0a0c]/70 backdrop-blur-xl" style={{ viewTransitionName: "site-header" }}>
         <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
           <Link to="/" className="flex shrink-0 items-center gap-2.5" aria-label="Stock Trader, overview">
             <span className="ember grid size-7 place-items-center rounded-lg">
@@ -221,13 +222,21 @@ export function Shell({ children }: { children: ReactNode }) {
                 aria-keyshortcuts={x.key}
                 className={({ isActive }) =>
                   cn(
-                    "group flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-all",
-                    isActive ? "bg-white/[0.08] text-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.07)]" : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                    "group relative isolate flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors",
+                    isActive ? "text-foreground" : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
                   )
                 }
               >
                 {({ isActive }) => (
                   <>
+                    {/* One pill, named for view transitions, so it slides from the old tab to the new one. */}
+                    {isActive && (
+                      <span
+                        aria-hidden
+                        className="absolute inset-0 -z-10 rounded-lg bg-white/[0.08] shadow-[inset_0_1px_0_rgb(255_255_255/0.07)]"
+                        style={{ viewTransitionName: "nav-pill" }}
+                      />
+                    )}
                     <x.Icon className={cn("size-4", isActive && "text-glow drop-shadow-[0_0_6px_rgb(255_138_61/0.7)]")} aria-hidden />
                     {x.label}
                   </>

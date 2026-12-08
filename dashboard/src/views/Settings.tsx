@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "@/lib/nav";
 import { Play } from "lucide-react";
 import { Loading, PageHeader, Problem, Row, Section, Tag } from "@/components/bits";
 import { KillSwitch } from "@/components/KillSwitch";

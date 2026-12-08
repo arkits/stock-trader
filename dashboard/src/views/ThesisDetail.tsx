@@ -1,4 +1,5 @@
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
+import { Link, morph } from "@/lib/nav";
 import { ExternalLink } from "lucide-react";
 import { Board, Delta, Empty, Figure, Loading, PageHeader, Problem, Section, Tag } from "@/components/bits";
 import { CallLink } from "@/components/LlmCall";
@@ -35,6 +36,8 @@ function Verdict({ verdict, action }: { verdict: string; action: string }) {
 export function ThesisDetail() {
   const id = Number(useParams().id);
   const detail = trpc.theses.get.useQuery({ id }, { enabled: Number.isInteger(id), refetchInterval: 30_000 });
+  // While the thesis loads, its symbol may already be known from the theses list, so the title can morph in.
+  const known = trpc.useUtils().theses.list.getData({})?.find((t) => t.id === id)?.symbol;
   if (!Number.isInteger(id) || detail.isError) {
     return (
       <>
@@ -43,7 +46,13 @@ export function ThesisDetail() {
       </>
     );
   }
-  if (!detail.data) return <Loading />;
+  if (!detail.data)
+    return (
+      <>
+        {known && <PageHeader kicker={<Link to="/theses">← Theses</Link>} title={<span className="num">{known}</span>} titleStyle={morph("thesis", id)} />}
+        <Loading />
+      </>
+    );
   const { thesis, versions, reviews, news, orders, lesson } = detail.data;
   const c = thesis.current;
   const result = tradeReturn(thesis.entryPrice, thesis.exitPrice);
@@ -57,6 +66,7 @@ export function ThesisDetail() {
           </>
         }
         title={<span className="num">{thesis.symbol}</span>}
+        titleStyle={morph("thesis", thesis.id)}
       >
         <Tag tone={thesis.status === "active" ? "gain" : thesis.status === "watching" ? "accent" : "muted"}>{thesis.status}</Tag>
         <Tag tone="muted">{c.horizon}</Tag>

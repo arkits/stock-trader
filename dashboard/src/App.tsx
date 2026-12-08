@@ -1,4 +1,4 @@
-import { Route, Routes } from "react-router-dom";
+import { Outlet, type RouteObject } from "react-router-dom";
 import { Empty, PageHeader } from "./components/bits";
 import { LlmCallProvider } from "./components/LlmCall";
 import { Shell } from "./components/Shell";
@@ -19,23 +19,33 @@ function NotFound() {
   );
 }
 
+/** The shell around every screen; the router renders the current one into the outlet. */
 function App() {
   return (
     <LlmCallProvider>
       <Shell>
-        <Routes>
-          <Route path="/" element={<Overview />} />
-          <Route path="/theses" element={<Theses />} />
-          <Route path="/theses/:id" element={<ThesisDetail />} />
-          <Route path="/runs" element={<Runs />} />
-          <Route path="/runs/:id" element={<RunDetail />} />
-          <Route path="/log" element={<Log />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
+        <Outlet />
       </Shell>
     </LlmCallProvider>
   );
 }
 
-export default App;
+/*
+ * Every screen is a route of the data router itself, not of a nested <Routes>: only data routes
+ * navigate through the router, and only those navigations can run as view transitions.
+ */
+export const routes: RouteObject[] = [
+  {
+    element: <App />,
+    children: [
+      { path: "/", element: <Overview /> },
+      { path: "/theses", element: <Theses /> },
+      { path: "/theses/:id", element: <ThesisDetail /> },
+      { path: "/runs", element: <Runs /> },
+      { path: "/runs/:id", element: <RunDetail /> },
+      { path: "/log", element: <Log /> },
+      { path: "/settings", element: <Settings /> },
+      { path: "*", element: <NotFound /> },
+    ],
+  },
+];

@@ -1,5 +1,5 @@
 import { Suspense, lazy } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "@/lib/nav";
 import { Board, Delta, Empty, Figure, Loading, PageHeader, Problem, Row, RunStatusTag, Section } from "@/components/bits";
 import { KillSwitch } from "@/components/KillSwitch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
