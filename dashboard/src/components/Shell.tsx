@@ -2,10 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { Activity, ArrowRight, BookOpen, CornerDownLeft, LayoutDashboard, ListTree, Play, Search, Settings2, ScrollText } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { bytes, relative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { trpc } from "@/trpc";
-import { RunStatusTag, Tag } from "./bits";
+import { Tag } from "./bits";
 
 /** The screens, each with the digit key that opens it. */
 const SCREENS = [
@@ -172,39 +171,6 @@ function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (
   );
 }
 
-function StatusBar() {
-  const status = trpc.status.get.useQuery(undefined, { refetchInterval: 10_000 });
-  const s = status.data;
-  const cell = "flex shrink-0 items-center gap-2 whitespace-nowrap";
-  return (
-    <footer className="glass fixed inset-x-0 bottom-0 z-40 flex h-9 items-center gap-6 overflow-x-auto rounded-none border-x-0 border-b-0 px-4 text-xs text-muted-foreground">
-      <span className={cell}>
-        <span className="text-faint">Last run</span>
-        {s?.lastRun ? (
-          <Link to={`/runs/${s.lastRun.id}`} className="flex items-center gap-2 hover:text-foreground">
-            #{s.lastRun.id} <RunStatusTag status={s.lastRun.status} /> {relative(s.lastRun.startedAt ?? s.lastRun.scheduledFor)}
-          </Link>
-        ) : (
-          "none"
-        )}
-      </span>
-      <span className={cell}>
-        <span className="text-faint">Next</span>
-        {s?.nextSlot ? `${s.nextSlot.kind} ${relative(s.nextSlot.scheduledFor)}` : "none today"}
-      </span>
-      <span className={cell}>
-        <span className="text-faint">Model</span>
-        {s ? s.models?.strong ?? s.provider : "–"}
-      </span>
-      <span className={cell}>
-        <span className="text-faint">Database</span>
-        {s ? bytes(s.dbSizeBytes) : "–"}
-      </span>
-      <span className="ml-auto shrink-0 text-faint">Paper account</span>
-    </footer>
-  );
-}
-
 export function Shell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const status = trpc.status.get.useQuery(undefined, { refetchInterval: 10_000 });
@@ -236,7 +202,7 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [navigate]);
 
   return (
-    <div className="min-h-dvh pb-14">
+    <div className="min-h-dvh pb-12">
       <header className="sticky top-0 z-40 border-b border-border bg-[#0a0a0c]/70 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
           <Link to="/" className="flex shrink-0 items-center gap-2.5" aria-label="Stock Trader, overview">
@@ -264,7 +230,6 @@ export function Shell({ children }: { children: ReactNode }) {
                   <>
                     <x.Icon className={cn("size-4", isActive && "text-glow drop-shadow-[0_0_6px_rgb(255_138_61/0.7)]")} aria-hidden />
                     {x.label}
-                    <span className="kbd hidden !h-[18px] !min-w-[18px] !text-[10px] opacity-70 sm:inline-grid">{x.key}</span>
                   </>
                 )}
               </NavLink>
@@ -292,7 +257,6 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main className="mx-auto max-w-[1320px] px-4 pt-6 sm:px-6">{children}</main>
-      <StatusBar />
       <CommandPalette open={palette} onOpenChange={setPalette} />
     </div>
   );
