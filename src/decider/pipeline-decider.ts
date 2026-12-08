@@ -1,0 +1,197 @@
+import type { Db } from "../db";
+import { type Llm, LlmError } from "../llm/types";
+import type { EventLog } from "../log/events";
+import { headlineCounts, newsForSymbolSince } from "../pipeline/news";
+import { closeThesis, createThesis, getThesis, lastReviews, lessonsFor, recordReview, reviseThesis } from "../thesis/store";
+import type { Thesis, ThesisFields } from "../thesis/types";
+import { draftPrompt, reviewPrompt } from "./prompts";
+import { DraftSchema, type Review, ReviewSchema } from "./schemas";
+import type { Candidate, Decider, Intent, RunContext } from "./types";
+
+const clamp01 = (n: number): number => Math.min(1, Math.max(0, n));
+
+/** Runs `fn` over `items` with at most `limit` in flight. Results keep the order of `items`. */
+async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  return results;
+}
+
+/**
+ * The revision fields worth applying. Nulls mean "unchanged". Values that cannot be right are left out and named:
+ * a price that is not positive, or a stop on a held position at or above the current price (it would sell at once).
+ */
+function usableRevision(revision: Review["revision"], thesis: Thesis, last: number | null) {
+  const patch: Partial<ThesisFields> = {};
+  const ignored: string[] = [];
+  if (!revision) return { patch, ignored };
+  if (revision.rationale !== null) patch.rationale = revision.rationale;
+  if (revision.horizon !== null) patch.horizon = revision.horizon;
+  if (revision.reviewBy !== null) patch.reviewBy = revision.reviewBy;
+  if (revision.invalidation !== null) patch.invalidation = revision.invalidation;
+  if (revision.confidence !== null) patch.confidence = clamp01(revision.confidence);
+  for (const key of ["entryMaxPrice", "targetPrice", "stopPrice"] as const) {
+    const value = revision[key];
+    if (value === null) continue;
+    if (!(value > 0)) ignored.push(`${key} ${value} is not a positive price`);
+    else if (key === "stopPrice" && thesis.status === "active" && last !== null && value >= last) {
+      ignored.push(`stopPrice ${value} is at or above the current price ${last}`);
+    } else patch[key] = value;
+  }
+  return { patch, ignored };
+}
+
+export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; concurrency?: number }): Decider {
+  const { db, llm, log } = deps;
+  const concurrency = deps.concurrency ?? 4;
+
+  async function review(ctx: RunContext, thesis: Thesis): Promise<Intent[]> {
+    const { symbol, id: thesisId } = thesis;
+    const snapshot = ctx.snapshots[symbol] ?? null;
+    const last = snapshot?.price.last ?? null;
+    const reviews = lastReviews(db, thesisId, 5);
+    const news = newsForSymbolSince(db, symbol, reviews[0]?.ts ?? thesis.createdAt);
+    const move = snapshot?.price.sinceReviewPct ?? null;
+    const quiet = reviews.length > 0 && news.length === 0 && move !== null && Math.abs(move) < 1;
+    const tier = quiet ? "cheap" : "strong";
+
+    const prompt = reviewPrompt({
+      now: ctx.now, slot: ctx.slot, thesis, tradingDaysOpen: ctx.tradingDaysSince(thesis.createdAt), reviews, news,
+      counts: headlineCounts(db, symbol, ctx.now), snapshot, position: ctx.positions.find((p) => p.symbol === symbol) ?? null,
+      market: ctx.market, lessons: lessonsFor(db, symbol),
+    });
+
+    let result: Awaited<ReturnType<typeof llm.generate<Review>>>;
+    try {
+      result = await llm.generate({ tier, purpose: "thesis.review", ...prompt, schema: ReviewSchema, symbol, thesisId }, ctx.runId);
+    } catch (err) {
+      if (!(err instanceof LlmError)) throw err;
+      // No review means no action this run. A held position still has its stop at the broker.
+      log.emit({ type: "thesis.review_failed", level: "warn", symbol, thesisId, message: `${err.kind}: ${err.message}`, data: { tier } });
+      return [];
+    }
+    const r = result.data;
+
+    let resultingVersion: number | null = null;
+    if (r.verdict === "revise") {
+      const { patch, ignored } = usableRevision(r.revision, thesis, last);
+      if (ignored.length) {
+        log.emit({ type: "thesis.revision_ignored", level: "warn", symbol, thesisId, message: ignored.join("; "), data: { ignored } });
+      }
+      if (Object.keys(patch).length > 0) {
+        const revised = reviseThesis(db, thesisId, patch, ctx.runId, ctx.now);
+        resultingVersion = revised.thesis.currentVersion;
+        if (revised.stopClamped) {
+          log.emit({
+            type: "thesis.stop_clamped", level: "warn", symbol, thesisId,
+            message: `stop ${patch.stopPrice} is below the entry stop; kept at ${revised.thesis.current.stopPrice}`,
+            data: { proposed: patch.stopPrice, kept: revised.thesis.current.stopPrice },
+          });
+        }
+      }
+    }
+
+    recordReview(db, {
+      thesisId, runId: ctx.runId, versionReviewed: thesis.currentVersion, tier, price: last, verdict: r.verdict, action: r.action,
+      trimFraction: r.trimFraction, whatChanged: r.whatChanged, reason: r.reason, confidence: clamp01(r.confidence), resultingVersion,
+      llmCallId: result.callId,
+    }, ctx.now);
+    log.emit({
+      type: "thesis.reviewed", symbol, thesisId, message: `${r.verdict}/${r.action}: ${r.reason}`,
+      data: {
+        verdict: r.verdict, action: r.action, trimFraction: r.trimFraction, tier, price: last, confidence: r.confidence,
+        whatChanged: r.whatChanged, resultingVersion, llmCallId: result.callId, newHeadlines: news.length,
+      },
+    });
+
+    const intent = (action: Intent["action"], extra: Partial<Intent> = {}): Intent[] => [
+      { thesisId, symbol, action, trimFraction: null, reason: r.reason, source: "review", closeReason: null, ...extra },
+    ];
+    const invalid = (why: string): Intent[] => {
+      log.emit({ type: "intent.invalid", level: "warn", symbol, thesisId, message: why, data: { action: r.action, status: thesis.status } });
+      return [];
+    };
+
+    if (r.verdict === "retire") {
+      if (thesis.status === "active") return intent("exit", { closeReason: "thesis_exit" });
+      closeThesis(db, thesisId, "invalidated", { exitPrice: null, now: ctx.now });
+      log.emit({ type: "thesis.closed", symbol, thesisId, message: `invalidated: ${r.reason}`, data: { closeReason: "invalidated" } });
+      return [];
+    }
+    switch (r.action) {
+      case "none":
+        return [];
+      case "enter":
+        return thesis.status === "watching" ? intent("enter") : invalid("enter proposed for a thesis that is already held");
+      case "add":
+        return thesis.status === "active" ? intent("add") : invalid("add proposed for a thesis that is not held");
+      case "exit":
+        return thesis.status === "active" ? intent("exit", { closeReason: "thesis_exit" }) : invalid("exit proposed for a thesis that is not held");
+      case "trim": {
+        if (thesis.status !== "active") return invalid("trim proposed for a thesis that is not held");
+        const fraction = r.trimFraction;
+        if (fraction === null || !(fraction > 0) || fraction > 1) return invalid(`trim needs a fraction between 0 and 1, got ${fraction}`);
+        return intent("trim", { trimFraction: fraction });
+      }
+    }
+  }
+
+  async function draft(ctx: RunContext, candidate: Candidate): Promise<Intent[]> {
+    const { symbol } = candidate;
+    const prompt = draftPrompt({
+      now: ctx.now, slot: ctx.slot, symbol, news: candidate.news, counts: headlineCounts(db, symbol, ctx.now),
+      snapshot: candidate.snapshot, market: ctx.market, lessons: lessonsFor(db, symbol),
+    });
+    let result;
+    try {
+      result = await llm.generate({ tier: "strong", purpose: "thesis.draft", ...prompt, schema: DraftSchema, symbol }, ctx.runId);
+    } catch (err) {
+      if (!(err instanceof LlmError)) throw err;
+      log.emit({ type: "thesis.draft_failed", level: "warn", symbol, message: `${err.kind}: ${err.message}` });
+      return [];
+    }
+    const d = result.data;
+    if (d.decision !== "thesis" || !d.thesis) {
+      log.emit({ type: "thesis.passed", symbol, message: d.reason, data: { decision: d.decision, llmCallId: result.callId } });
+      return [];
+    }
+
+    let thesis: Thesis;
+    try {
+      thesis = createThesis(db, {
+        symbol,
+        fields: { ...d.thesis, confidence: clamp01(d.thesis.confidence), newsIds: candidate.news.map((n) => n.id) },
+        runId: ctx.runId,
+        catalystPrice: candidate.snapshot.price.last,
+        now: ctx.now,
+      });
+    } catch (err) {
+      // One open thesis per symbol is enforced by the database.
+      log.emit({ type: "thesis.create_failed", level: "warn", symbol, message: err instanceof Error ? err.message : String(err) });
+      return [];
+    }
+    log.emit({
+      type: "thesis.created", symbol, thesisId: thesis.id, message: `${thesis.current.horizon}: ${thesis.current.catalyst}`,
+      data: { ...thesis.current, catalystPrice: thesis.catalystPrice, enterNow: d.enterNow, reason: d.reason, llmCallId: result.callId },
+    });
+    if (!d.enterNow) return [];
+    return [{ thesisId: thesis.id, symbol, action: "enter", trimFraction: null, reason: d.reason, source: "draft", closeReason: null }];
+  }
+
+  return {
+    async decide(ctx) {
+      // Re-read each thesis so a review never works from a copy that an earlier step in this run has changed.
+      const theses = ctx.openTheses.map((t) => getThesis(db, t.id)).filter((t): t is Thesis => t !== null && t.status !== "closed");
+      const reviewed = await mapPool(theses, concurrency, (thesis) => review(ctx, thesis));
+      const drafted = await mapPool(ctx.candidates, concurrency, (candidate) => draft(ctx, candidate));
+      return [...reviewed.flat(), ...drafted.flat()];
+    },
+  };
+}

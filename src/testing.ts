@@ -1,3 +1,6 @@
+import type { Bar, CalendarDay } from "./alpaca/types";
+import { type MarketContext, type SignalSnapshot, computeSnapshot } from "./pipeline/signals";
+import type { ThesisFields } from "./thesis/types";
 import type { Db } from "./db";
 import { events } from "./db/schema";
 import { type Config, loadConfig } from "./config";
@@ -12,3 +15,29 @@ export const flush = (): Promise<void> => new Promise((resolve) => setTimeout(re
 
 /** Every event written so far, in insertion order. */
 export const eventsOf = (db: Db) => db.select().from(events).orderBy(events.id).all();
+
+/** `count` completed daily bars ending 2026-12-07 (the day before the test session), oldest first. */
+export function dailyHistory(count: number, close = 100, volume = 1_000_000): Bar[] {
+  const end = new Date("2026-12-07T05:00:00.000Z").getTime();
+  return Array.from({ length: count }, (_, i) => ({
+    t: new Date(end - (count - 1 - i) * 86_400_000).toISOString(),
+    o: close, h: close + 1, l: close - 1, c: close, v: volume,
+  }));
+}
+
+export const TEST_SESSION: CalendarDay = { date: "2026-12-08", open: "2026-12-08T14:30:00.000Z", close: "2026-12-08T21:00:00.000Z" };
+export const NO_MARKET: MarketContext = { spyPrice: null, spyDayPct: null, qqqDayPct: null, iwmDayPct: null, spyVsSma50Pct: null };
+
+/** A snapshot with the given last price and optional price-field overrides; everything else is null. */
+export function testSnapshot(symbol: string, last: number | null = 100, price: Partial<SignalSnapshot["price"]> = {}): SignalSnapshot {
+  const snap = computeSnapshot({
+    symbol, daily: [], intraday: [], last, quote: null, now: new Date("2026-12-08T15:00:00.000Z"), session: TEST_SESSION,
+    priceAtLastReview: null, priceAtCatalyst: null, market: NO_MARKET,
+  });
+  return { ...snap, price: { ...snap.price, ...price } };
+}
+
+export const TEST_FIELDS: ThesisFields = {
+  catalyst: "Raised guidance", newsIds: [], rationale: "Estimates move up", horizon: "days", reviewBy: "2026-12-15",
+  entryMaxPrice: 101, targetPrice: 112, stopPrice: 96, invalidation: ["Guidance walked back"], confidence: 0.7,
+};
