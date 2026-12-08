@@ -51,6 +51,7 @@ test("the unfilled remainder of a partial entry is cancelled; the stop still cov
   s.fake.state.fillMode = { partial: 20 };
   const thesis = s.watch();
   await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("canceled"); // already in the run that sent it
   await reconcile(s.deps, 6, OPEN);
   expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("canceled");
   expect(s.rows()[0]).toMatchObject({ role: "entry", status: "canceled", filledQty: 20 });
@@ -142,4 +143,29 @@ test("under dry_run or the kill switch reconcile still tracks positions but plac
     expect(getOpenThesisBySymbol(s.db, "AAPL")!.status).toBe("active");
     expect(s.submitted).toEqual([]);
   }
+});
+
+test("an open buy the bot sent but has no record of is cancelled; other open buys are left alone", async () => {
+  const s = execSetup();
+  const thesis = s.watch();
+  s.fake.state.fillMode = "none";
+  const orphan = await s.fake.trading.submitOrder({ clientOrderId: `r4-t${thesis.id}-entry`, symbol: "XYZ", side: "buy", type: "limit", qty: 50, limitPrice: 100.2, timeInForce: "day" });
+  const manual = await s.fake.trading.submitOrder({ clientOrderId: "placed-by-hand", symbol: "ABC", side: "buy", type: "limit", qty: 5, limitPrice: 10, timeInForce: "day" });
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.fake.state.orders.find((o) => o.id === orphan.id)!.status).toBe("canceled");
+  expect(s.fake.state.orders.find((o) => o.id === manual.id)!.status).toBe("accepted");
+  expect(s.events().filter((e) => e.type === "reconcile.orphan_order").map((e) => [e.level, e.symbol])).toEqual([["warn", "XYZ"]]);
+  expect(s.thesis(thesis.id).status).toBe("watching");
+});
+
+test("a short position is reported as an error and alerted once a day, never adopted", async () => {
+  const s = execSetup();
+  s.fake.state.positions = [{ symbol: "XYZ", qty: -50, avgEntryPrice: 100, marketValue: -5000, currentPrice: 100, unrealizedPlPct: 0 }];
+  await reconcile(s.deps, 6, OPEN);
+  await reconcile(s.deps, 7, OPEN);
+  expect(listTheses(s.db)).toEqual([]);
+  expect(s.events().filter((e) => e.type === "reconcile.short_position").map((e) => [e.level, e.symbol])).toEqual([["error", "XYZ"], ["error", "XYZ"]]);
+  expect(s.alerts.map((a) => [a.title, a.priority])).toEqual([["Short position in XYZ", 9]]);
+  expect(s.types()).not.toContain("reconcile.dust");
+  expect(s.submitted).toEqual([]);
 });

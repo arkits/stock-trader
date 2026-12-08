@@ -184,6 +184,20 @@ test("third consecutive run with llmFailures alerts once", async () => {
   expect(s.sent).toEqual(["LLM failing"]);
 });
 
+test("after an LLM failing alert, the first clean run that used the model sends LLM recovered", async () => {
+  const s = setup();
+  const bad: RunOutcome = { status: "partial", summary: { llmFailures: 2, llmCalls: 2 } };
+  const quiet: RunOutcome = { status: "ok", summary: { llmFailures: 0, llmCalls: 0 } }; // nothing to ask the model: proves nothing
+  const good: RunOutcome = { status: "ok", summary: { llmFailures: 0, llmCalls: 3 } };
+  s.outcomes.push(ok, bad, bad, bad, quiet, good, good, bad, bad, bad);
+  await tickAt(s, "14:45", "15:00", "15:15", "15:30", "15:45");
+  expect(s.sent).toEqual(["LLM failing"]);
+  await tickAt(s, "16:00", "16:15");
+  expect(s.sent).toEqual(["LLM failing", "LLM recovered"]);
+  await tickAt(s, "16:30", "16:45", "17:00");
+  expect(s.sent).toEqual(["LLM failing", "LLM recovered", "LLM failing"]);
+});
+
 test("runManual sets canTrade from the clock and returns the run id", async () => {
   const s = setup();
   s.fake.state.clock.isOpen = false;

@@ -4,7 +4,7 @@ import type { EventLog } from "../log/events";
 import { closeThesis, listOpenTheses } from "./store";
 
 /**
- * Rules code applies to theses no matter what the model said:
+ * Rules code applies to theses no matter what the model said: a position at or below its stop is sold,
  * an intraday position is sold at the last tick, and a watched thesis nobody entered is closed after a few days.
  * It reads the theses fresh, because the decider may have just revised or closed some.
  */
@@ -12,7 +12,15 @@ export function ruleIntents(ctx: RunContext, db: Db, log: EventLog, opts: { watc
   const ttl = opts.watchTtlTradingDays ?? 3;
   const intents: Intent[] = [];
   for (const thesis of listOpenTheses(db)) {
-    if (thesis.status === "active" && thesis.current.horizon === "intraday" && ctx.slot.isLastTick) {
+    const last = ctx.snapshots[thesis.symbol]?.price.last ?? ctx.positions.find((p) => p.symbol === thesis.symbol)?.currentPrice ?? null;
+    if (thesis.status === "active" && last !== null && last <= thesis.current.stopPrice) {
+      // The resting stop order should have sold already. It has not when the stop was just moved above the market
+      // (the broker refuses such an order) or was never accepted; either way the position has no protection left.
+      intents.push({
+        thesisId: thesis.id, symbol: thesis.symbol, action: "exit", trimFraction: null,
+        reason: `price ${last} is at or below the stop ${thesis.current.stopPrice}`, source: "rule", closeReason: "stop",
+      });
+    } else if (thesis.status === "active" && thesis.current.horizon === "intraday" && ctx.slot.isLastTick) {
       intents.push({
         thesisId: thesis.id, symbol: thesis.symbol, action: "exit", trimFraction: null,
         reason: "intraday thesis closed at the last tick of the day", source: "rule", closeReason: "intraday_close",

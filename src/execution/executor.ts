@@ -1,4 +1,4 @@
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, notInArray } from "drizzle-orm";
 import type { Alerts } from "../alerts";
 import { AlpacaError, type BrokerOrder, type OrderRequest, type TradingClient } from "../alpaca/types";
 import type { Db } from "../db";
@@ -124,17 +124,29 @@ async function submit(
   try {
     broker = await deps.trading.submitOrder(req);
   } catch (err) {
-    if (!isRejection(err)) throw err;
-    const existing = /client_order_id/i.test(err.message) ? await deps.trading.getOrderByClientId(req.clientOrderId) : null;
-    if (!existing) {
+    if (!isRejection(err)) {
+      // A timeout or a 5xx does not say the order was not taken. If the broker has it, carry on from it; an order
+      // nobody tracks could fill with no stop and would be sent a second time by the next run.
+      const landed = await deps.trading.getOrderByClientId(req.clientOrderId).catch(() => null);
+      if (!landed) throw err;
       log.emit({
-        type: role === "stop" ? "stop.rejected" : "order.rejected", level: "error", symbol: req.symbol, thesisId: thesis.id,
-        message: `broker refused the ${role} order: ${err.message}`, data: { role, request: req, status: err.status },
+        type: "order.recovered", level: "warn", symbol: req.symbol, thesisId: thesis.id,
+        message: `the ${role} order reached the broker although the request failed: ${err instanceof Error ? err.message : String(err)}`,
+        data: { role, clientOrderId: req.clientOrderId, alpacaOrderId: landed.id },
       });
-      return null;
+      broker = landed;
+    } else {
+      const existing = /client_order_id/i.test(err.message) ? await deps.trading.getOrderByClientId(req.clientOrderId) : null;
+      if (!existing) {
+        log.emit({
+          type: role === "stop" ? "stop.rejected" : "order.rejected", level: "error", symbol: req.symbol, thesisId: thesis.id,
+          message: `broker refused the ${role} order: ${err.message}`, data: { role, request: req, status: err.status },
+        });
+        return null;
+      }
+      broker = existing; // this exact decision was already sent; carry on from the order that exists
+      isNew = false;
     }
-    broker = existing; // this exact decision was already sent; carry on from the order that exists
-    isNew = false;
   }
 
   let row = db.select().from(orders).where(eq(orders.clientOrderId, req.clientOrderId)).get();
@@ -159,6 +171,34 @@ async function submit(
     await deps.alerts.send(`Order: ${what}`, a.intent?.reason ?? `protects the ${thesis.symbol} position`, role === "stop" ? 2 : 4);
   }
   return { row, broker, isNew };
+}
+
+/** Brings one thesis's unfinished orders up to date with the broker, applying any fill the thesis has not seen. */
+export async function syncThesisOrders(deps: ExecDeps, thesisId: number): Promise<void> {
+  const rows = deps.db.select().from(orders).where(and(eq(orders.thesisId, thesisId), notInArray(orders.status, DONE_STATUSES))).all();
+  for (const row of rows) {
+    if (!row.alpacaOrderId) continue;
+    try {
+      await syncOrder(deps, row, await deps.trading.getOrder(row.alpacaOrderId));
+    } catch (err) {
+      if (!(err instanceof AlpacaError) || err.status !== 404) throw err; // reconcile marks an order the broker lost
+    }
+  }
+}
+
+/**
+ * Takes the resting stop out of the way before another order for the same stock. The broker refuses a buy, and holds
+ * the shares against a sell, while the stop rests. Returns the thesis if it is still held afterwards, or null when a
+ * stop fill (seen now, or racing the cancel) has closed it.
+ */
+async function liftStop(deps: ExecDeps, thesis: Thesis): Promise<Thesis | null> {
+  await syncThesisOrders(deps, thesis.id);
+  const stops = (await deps.trading.getOpenOrders()).filter((o) => o.symbol === thesis.symbol && o.side === "sell" && o.type === "stop");
+  for (const stop of stops) await cancelAndSync(deps, stop);
+  const current = getThesis(deps.db, thesis.id);
+  if (current?.status === "active") return current;
+  deps.log.emit({ type: "order.skipped", symbol: thesis.symbol, thesisId: thesis.id, message: "the position was already closed by its stop; nothing sent" });
+  return null;
 }
 
 /**
@@ -217,31 +257,53 @@ export async function executeDecision(
 
   if (decision.side === "buy") {
     const role: OrderRole = intent.action === "enter" ? "entry" : "add";
+    if (role === "add" && !(await liftStop(deps, thesis))) return nothing;
     const placed = await submit(deps, {
       runId, thesis, role, intent,
       req: { clientOrderId: clientOrderId(runId, thesis.id, role), symbol, side: "buy", type: "limit", qty: decision.qty, limitPrice: round2(decision.limitPrice), timeInForce: "day" },
     });
-    if (!placed) return nothing;
-    const final = placed.isNew ? await pollUntil(deps, placed.broker, FILL_POLLS, (o) => isDone(o.status)) : placed.broker;
-    const filledQty = await syncOrder(deps, placed.row, final);
-    if (filledQty > 0) await ensureStops(deps, runId, gate);
-    else if (placed.isNew) log.emit({ type: "order.unfilled", symbol, thesisId: thesis.id, message: `${role} order not filled yet; it is cancelled next run if still open`, data: { status: final.status } });
+    if (!placed) {
+      if (role === "add") await ensureStops(deps, runId, gate); // the stop stepped aside for an add that never went out
+      return nothing;
+    }
+    let final = placed.isNew ? await pollUntil(deps, placed.broker, FILL_POLLS, (o) => isDone(o.status)) : placed.broker;
+    await syncOrder(deps, placed.row, final);
+    // Once shares are held they need their stop, and the broker refuses a stop while a buy for the same stock is open.
+    // So the unfilled rest of a partial entry, and of any add, is cancelled now. An entry with no fill at all may rest.
+    const holdsShares = role === "add" || Math.floor(final.filledQty) > 0;
+    if (holdsShares && !isDone(final.status)) final = await cancelAndSync(deps, final);
+    const applied = deps.db.select({ filledQty: orders.filledQty }).from(orders).where(eq(orders.id, placed.row.id)).get()?.filledQty ?? 0;
+    const filledQty = applied - placed.row.filledQty;
+    if (holdsShares) await ensureStops(deps, runId, gate);
+    if (filledQty === 0 && placed.isNew) {
+      log.emit({
+        type: "order.unfilled", symbol, thesisId: thesis.id, data: { status: final.status },
+        message: role === "add" ? "add order not filled; cancelled" : "entry order not filled yet; it is cancelled next run if still open",
+      });
+    }
     return { submitted: placed.isNew, filledQty };
   }
 
-  // Sell: the stop holds the shares, so it has to go first.
-  const stops = (await trading.getOpenOrders()).filter((o) => o.symbol === symbol && o.side === "sell" && o.type === "stop");
-  for (const stop of stops) await cancelAndSync(deps, stop);
-  const current = getThesis(deps.db, thesis.id);
-  if (!current || current.status !== "active") {
-    log.emit({ type: "order.skipped", symbol, thesisId: thesis.id, message: "the position closed while its stop was being cancelled" });
+  // Sell. The stop holds the shares, so it goes first; and a stop that has already filled means there is nothing to sell.
+  if (!(await liftStop(deps, thesis))) return nothing;
+  // Sell only what the broker really holds. On an account that allows shorting, selling more would open a short.
+  const held = Math.floor((await trading.getPositions()).find((p) => p.symbol === symbol)?.qty ?? 0);
+  const qty = Math.min(decision.qty, held);
+  if (qty < 1) {
+    log.emit({
+      type: "order.skipped", level: "warn", symbol, thesisId: thesis.id,
+      message: `${intent.action} not sent: the broker holds no whole share of ${symbol}; the next reconcile closes the thesis`, data: { wanted: decision.qty, held },
+    });
     return nothing;
+  }
+  if (qty < decision.qty) {
+    log.emit({ type: "order.capped", level: "warn", symbol, thesisId: thesis.id, message: `selling ${qty}, not ${decision.qty}: that is all the broker holds`, data: { wanted: decision.qty, held } });
   }
 
   const role: OrderRole = decision.isFullExit ? "exit" : "trim";
   const placed = await submit(deps, {
     runId, thesis, role, intent,
-    req: { clientOrderId: clientOrderId(runId, thesis.id, role), symbol, side: "sell", type: "market", qty: decision.qty, timeInForce: "day" },
+    req: { clientOrderId: clientOrderId(runId, thesis.id, role), symbol, side: "sell", type: "market", qty, timeInForce: "day" },
   });
   let filledQty = 0;
   if (placed) {

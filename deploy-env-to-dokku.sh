@@ -2,19 +2,24 @@
 set -euo pipefail
 
 # Push the variables in .env to the Dokku app's config.
-# Usage: ./deploy-env-to-dokku.sh [--no-restart] [APP_NAME]
+# Usage: ./deploy-env-to-dokku.sh [--no-restart] [--live] [APP_NAME]
 #   APP_NAME defaults to "stock-trader". ENV_FILE overrides the file (default .env).
+#   --live is required to push DRY_RUN=false, the setting that makes the bot send orders.
 #
-# The values travel over the ssh connection's stdin straight into `dokku config:set`:
-# they are never written to a file on the server and never appear on a command line.
+# The values travel over the ssh connection's stdin and are never written to a file on the server.
+# There they become arguments of `dokku config:set`, so while that one command runs they are visible
+# in the server's process list to other accounts on that machine.
 
 SSH_TARGET="${SSH_TARGET:-arkits@agnee}"
 ENV_FILE="${ENV_FILE:-.env}"
 RESTART=1
+LIVE=0
 APP_NAME="stock-trader"
 for arg in "$@"; do
   case "$arg" in
     --no-restart) RESTART=0 ;;
+    --live) LIVE=1 ;;
+    -*) echo "Error: unknown option $arg." >&2; exit 1 ;;
     *) APP_NAME="$arg" ;;
   esac
 done
@@ -27,11 +32,34 @@ if [[ ! -f "$ENV_FILE" ]]; then
   exit 1
 fi
 
+ltrim() { printf '%s' "${1#"${1%%[![:space:]]*}"}"; }
+rtrim() { printf '%s' "${1%"${1##*[![:space:]]}"}"; }
+DOUBLE_QUOTED='^"(.*)"[[:space:]]*(#.*)?$'
+SINGLE_QUOTED="^'(.*)'[[:space:]]*(#.*)?\$"
+NAME='^[A-Za-z_][A-Za-z0-9_]*$'
+
+# Each line is read the way the bot reads it from a local .env: a leading `export` is dropped, quotes around the
+# value are removed, and an unquoted value ends at a trailing ` # comment`.
 lines=()
 names=()
-while IFS= read -r line || [[ -n "$line" ]]; do
-  [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
-  name="${line%%=*}"
+lineno=0
+while IFS= read -r raw || [[ -n "$raw" ]]; do
+  lineno=$((lineno + 1))
+  line="$(ltrim "$raw")"
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  [[ "$line" =~ ^export[[:space:]] ]] && line="$(ltrim "${line#export}")"
+  name="$(rtrim "${line%%=*}")"
+  if [[ "$line" != *=* || ! "$name" =~ $NAME ]]; then
+    echo "Error: $ENV_FILE line $lineno is not NAME=value. Nothing was sent." >&2
+    exit 1
+  fi
+  value="$(ltrim "${line#*=}")"
+  if [[ "$value" =~ $DOUBLE_QUOTED || "$value" =~ $SINGLE_QUOTED ]]; then
+    value="${BASH_REMATCH[1]}"
+  else
+    value="$(rtrim "${value%%[[:space:]]#*}")"
+  fi
+
   if [[ " $RETIRED " == *" $name "* ]]; then
     echo "Skipping $name (not used by this bot)."
     continue
@@ -40,7 +68,12 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     echo "Error: $ENV_FILE sets ANTHROPIC_API_KEY. The bot refuses to start with it; remove it." >&2
     exit 1
   fi
-  lines+=("$line")
+  if [[ "$name" == "DRY_RUN" && "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" == "false" && $LIVE -eq 0 ]]; then
+    echo "Error: $ENV_FILE sets DRY_RUN=false, which makes the bot send orders. Nothing was sent." >&2
+    echo "Set DRY_RUN=true for a dry run, or pass --live to push it as it is." >&2
+    exit 1
+  fi
+  lines+=("$name=$value")
   names+=("$name")
 done < "$ENV_FILE"
 

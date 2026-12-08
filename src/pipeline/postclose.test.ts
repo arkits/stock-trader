@@ -62,3 +62,17 @@ test("a quiet day with no benchmark yet still reads cleanly", async () => {
     message: ["Equity $99,000.00, -1.00% on the day.", "No trades today.", "No open positions."].join("\n"),
   });
 });
+
+test("model calls that failed during the day are counted in the summary", async () => {
+  const s = setup();
+  const at = (iso: string) => createEventLog(s.db, 3, { now: () => new Date(iso) });
+  at("2026-12-07T20:00:00.000Z").emit({ type: "thesis.review_failed", level: "warn", message: "yesterday" });
+  at("2026-12-08T14:00:00.000Z").emit({ type: "triage.failed", level: "warn", message: "pre-market" });
+  at("2026-12-08T18:00:00.000Z").emit({ type: "thesis.review_failed", level: "warn", message: "midday" });
+  at("2026-12-08T18:00:00.000Z").emit({ type: "thesis.reviewed", message: "fine" });
+  await dailySummary(s.deps, { account, positions: [], sessionOpenIso, spyPrice: null });
+  expect(s.sent[0]!.message.split("\n")).toEqual([
+    "Equity $100,500.00, +0.50% on the day.", "No trades today.", "No open positions.", "Model calls failed 2 times today.",
+  ]);
+  expect(eventsOf(s.db).find((e) => e.type === "summary.daily")!.data).toMatchObject({ llmFailures: 2 });
+});

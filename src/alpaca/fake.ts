@@ -18,6 +18,13 @@ export type FakeState = {
   news: NewsItem[];
   /** How buys and market sells fill. Stop and limit-sell orders always rest. */
   fillMode: "full" | "none" | { partial: number };
+  /** Real paper accounts may sell short. Off by default, so a sell of shares that are not held is refused. */
+  allowShort: boolean;
+  /**
+   * Like Alpaca's wash-trade check: an order is refused while an order on the other side of the same symbol is open
+   * and either of the two is a market or stop order.
+   */
+  rejectOpposite: boolean;
   /** Makes the named method throw once. */
   failNext: Partial<Record<keyof TradingClient, AlpacaError>>;
 };
@@ -50,6 +57,8 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
     quotes: {},
     news: [],
     fillMode: "full",
+    allowShort: false,
+    rejectOpposite: true,
     failNext: {},
     ...init,
   };
@@ -90,7 +99,11 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
       existing.qty -= qty;
       existing.currentPrice = price;
       existing.marketValue = existing.qty * price;
-      if (existing.qty <= 0) state.positions = state.positions.filter((p) => p !== existing);
+      if (existing.qty === 0) state.positions = state.positions.filter((p) => p !== existing);
+    } else {
+      // Only reachable with allowShort: selling what is not held opens a short.
+      state.account.cash += qty * price;
+      state.positions.push({ symbol: order.symbol, qty: -qty, avgEntryPrice: price, marketValue: -qty * price, currentPrice: price, unrealizedPlPct: 0 });
     }
   }
 
@@ -123,7 +136,12 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
       if (state.orders.some((o) => o.clientOrderId === req.clientOrderId)) {
         throw new AlpacaError(422, "client_order_id must be unique");
       }
-      if (req.side === "sell") {
+      const isOrderOrStop = (type: string) => type === "market" || type === "stop";
+      const opposite = state.orders.find((o) => o.symbol === req.symbol && o.side !== req.side && isOpenStatus(o.status));
+      if (state.rejectOpposite && opposite && (isOrderOrStop(req.type) || isOrderOrStop(opposite.type))) {
+        throw new AlpacaError(403, "potential wash trade detected. use complex orders");
+      }
+      if (req.side === "sell" && !state.allowShort) {
         const held = state.positions.find((p) => p.symbol === req.symbol)?.qty ?? 0;
         const reserved = state.orders
           .filter((o) => o.symbol === req.symbol && o.side === "sell" && isOpenStatus(o.status))

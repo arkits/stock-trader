@@ -354,7 +354,7 @@ test("a failed post-mortem counts as an llm failure and the summary still goes o
   const outcome = await s.tick({ kind: "postclose", canTrade: false });
   expect(lessonRows(s)).toEqual([]);
   expect(s.alerts.filter((a) => a.startsWith("Daily summary")).length).toBe(1);
-  expect(outcome).toMatchObject({ status: "ok", summary: { llmFailures: 2 } });
+  expect(outcome).toMatchObject({ status: "partial", summary: { llmFailures: 2 } }); // no model call worked: not a healthy run
 });
 
 test("a tick writes no post-mortem and sends no daily summary", async () => {
@@ -363,4 +363,47 @@ test("a tick writes no post-mortem and sends no daily summary", async () => {
   await s.tick();
   expect(s.llm.calls).toEqual([]);
   expect(s.alerts.filter((a) => a.startsWith("Daily summary"))).toEqual([]);
+});
+
+test("the kill switch thrown while the model is deciding stops the orders of that same run", async () => {
+  let thesisId = 0;
+  const s = setup({
+    deciderFor: () => ({
+      decide: async () => {
+        setSetting(s.db, "trading_enabled", "false"); // someone hits the switch on the dashboard mid-run
+        return [{ thesisId, symbol: "XYZ", action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null }];
+      },
+    }),
+  });
+  thesisId = createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t }).id;
+  await s.tick();
+  expect(s.events().filter((e) => e.type === "order.blocked").map((e) => (e.data as { reason: string }).reason)).toEqual(["kill_switch"]);
+  expect(s.fake.state.orders).toEqual([]);
+});
+
+test("a run in which every model call failed is partial, not ok", async () => {
+  const s = setup();
+  createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  createThesis(s.db, { symbol: "ABC", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  s.answers.reviews.XYZ = new LlmError("timeout", "model timed out");
+  s.answers.reviews.ABC = new LlmError("timeout", "model timed out");
+  const outcome = await s.tick();
+  expect(outcome).toMatchObject({ status: "partial", summary: { reviews: 0, llmFailures: 2 } });
+});
+
+test("a headline is shown to the reviews as new once, however long the run took to reach the news", async () => {
+  const s = setup();
+  createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: new Date("2026-12-08T14:45:05.000Z") });
+  s.fake.state.news = [headline(1, "XYZ")];
+  const realClock = s.app.deps.trading.getClock;
+  s.app.deps.trading.getClock = async () => {
+    const clock = await realClock();
+    s.advance(0.05); // preflight and reconcile take three seconds of wall clock before the news is stored
+    return clock;
+  };
+  await s.tick();
+  s.advance(15);
+  await s.tick();
+  const shown = s.llm.calls.filter((c) => c.purpose === "thesis.review").map((c) => (JSON.parse(c.user).news as Array<{ id: number }>).map((n) => n.id));
+  expect(shown).toEqual([[1], []]);
 });

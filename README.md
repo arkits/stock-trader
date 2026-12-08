@@ -115,7 +115,9 @@ dokku ps:scale stock-trader web=1
 git push dokku <branch>:main
 ```
 
-`deploy-env-to-dokku.sh` sends the variables over ssh straight into `dokku config:set`; nothing is written to a file on the server. Keep `DRY_RUN=true` for the first day.
+`deploy-env-to-dokku.sh` sends the variables over ssh straight into `dokku config:set`; nothing is written to a file on the server. It refuses to push `DRY_RUN=false` unless you pass `--live`, so a local `.env` set up for live trading cannot switch the server over by accident. Keep `DRY_RUN=true` for the first day.
+
+Deploy while the market is closed, or right after a run has finished: a restart stops a run that is under way, and the next run's reconcile has to tidy up after it.
 
 After a deploy:
 
@@ -125,6 +127,6 @@ dokku run stock-trader bun run scripts/llm-smoke.ts         # "ok": true
 dokku logs stock-trader -t                                  # the event stream
 ```
 
-Then watch the Runs page: the next scheduled slot should produce a run with status `ok` and stored model calls. Set `DRY_RUN=false` only after a clean dry-run day.
+Then watch the Runs page: the next scheduled slot should produce a run with status `ok` and stored model calls. Set `DRY_RUN=false` only after a clean dry-run day, with `./deploy-env-to-dokku.sh --live`.
 
 Keep the app on a private network such as Tailscale. Set `DASHBOARD_PASSWORD` if anything else can reach it.

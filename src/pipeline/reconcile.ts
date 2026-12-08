@@ -9,6 +9,8 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 const DAY_MS = 86_400_000;
 const ADOPT_STOP_PCT = 0.08;
 const ADOPT_TARGET_PCT = 0.1;
+/** The shape of every client order id the bot makes (see `clientOrderId`); anything else was placed by a person. */
+const BOT_ORDER_ID = /^r\d+-t\d+-/;
 
 /**
  * Makes the bot's records agree with the broker before anything is decided:
@@ -53,8 +55,36 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
     });
   }
 
+  // 2b. A buy the bot sent but never recorded (the process died between the broker's yes and the insert) is cancelled:
+  // nothing tracks it, so it could fill with no stop, and the next review would send the same entry again.
+  const known = new Set(db.select({ id: orders.alpacaOrderId }).from(orders).all().map((r) => r.id));
+  for (const open of await trading.getOpenOrders()) {
+    if (open.side !== "buy" || known.has(open.id) || !BOT_ORDER_ID.test(open.clientOrderId)) continue;
+    const final = await cancelAndSync(deps, open);
+    log.emit({
+      type: "reconcile.orphan_order", level: "warn", symbol: open.symbol,
+      message: `open buy ${open.clientOrderId} has no record here; cancelled with ${Math.floor(final.filledQty)} of ${open.qty} filled`,
+      data: { clientOrderId: open.clientOrderId, alpacaOrderId: open.id, qty: open.qty, filledQty: final.filledQty, status: final.status },
+    });
+  }
+
+  const today = now.toISOString().slice(0, 10);
   const positions = await trading.getPositions();
   const heldBySymbol = new Map(positions.map((p) => [p.symbol, p]));
+
+  // 2c. The bot never sells short. A negative position means something went wrong, and it needs a person: the bot
+  // does not know why it exists, so it neither covers it nor manages it. Logged every run, alerted once a day.
+  for (const position of positions) {
+    if (position.qty >= 0) continue;
+    log.emit({
+      type: "reconcile.short_position", level: "error", symbol: position.symbol,
+      message: `the account is short ${Math.abs(position.qty)} ${position.symbol}; the bot does not manage short positions`, data: { qty: position.qty, marketValue: position.marketValue },
+    });
+    const key = `short_alerted_on:${position.symbol}`;
+    if (getSetting(db, key) === today) continue;
+    await deps.alerts.send(`Short position in ${position.symbol}`, `The account is short ${Math.abs(position.qty)} shares. The bot never sells short and will not touch this. Close it by hand.`, 9);
+    setSetting(db, key, today);
+  }
 
   // 3. Active theses against what is really held.
   for (const thesis of listTheses(db, "active")) {
@@ -72,6 +102,7 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
   // 4. Positions with no active thesis: adopt whole shares, ignore dust.
   const dust: string[] = [];
   for (const position of positions) {
+    if (position.qty < 0) continue; // reported above
     const held = Math.floor(position.qty);
     const thesis = getOpenThesisBySymbol(db, position.symbol);
     if (thesis?.status === "active") continue;
@@ -106,7 +137,6 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
     });
   }
   // Dust never changes, so it is worth one line a day, not one a run.
-  const today = now.toISOString().slice(0, 10);
   if (dust.length && getSetting(db, "dust_logged_on") !== today) {
     for (const symbol of dust) {
       log.emit({ type: "reconcile.dust", symbol, message: `under one share of ${symbol} is held; ignored`, data: { qty: heldBySymbol.get(symbol)!.qty } });

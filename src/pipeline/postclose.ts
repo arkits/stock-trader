@@ -1,14 +1,17 @@
-import { and, asc, gt, gte } from "drizzle-orm";
+import { and, asc, count, gt, gte, inArray } from "drizzle-orm";
 import type { Alerts } from "../alerts";
 import type { Account, Position } from "../alpaca/types";
 import type { Db } from "../db";
-import { orders } from "../db/schema";
+import { events, orders } from "../db/schema";
 import { getSetting } from "../db/settings";
+import { LLM_FAILURE_EVENTS } from "../decider/types";
 import type { EventLog, Now } from "../log/events";
 
 const signedPct = (n: number): string => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 const usd = (n: number): string => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+/** "Today" for the summary: from before the pre-market run to the post-close run that sends it. */
+const TODAY_MS = 12 * 3_600_000;
 
 /** Bot and SPY return since the benchmark was set on the first run, or null before then. */
 function sinceBenchmark(db: Db, equity: number, spyPrice: number | null): { start: string; botPct: number; spyPct: number } | null {
@@ -51,10 +54,15 @@ export async function dailySummary(
     held.length ? `Positions: ${held.map((p) => `${p.symbol} ${p.qty} (${signedPct(p.unrealizedPlPct)})`).join(", ")}.` : "No open positions."
   );
 
+  // A day on which the model kept failing made few decisions. The summary says so instead of reading like a quiet day.
+  const dayStart = new Date(deps.now().getTime() - TODAY_MS).toISOString();
+  const llmFailures = db.select({ n: count() }).from(events).where(and(inArray(events.type, [...LLM_FAILURE_EVENTS]), gte(events.ts, dayStart))).get()?.n ?? 0;
+  if (llmFailures > 0) lines.push(`Model calls failed ${llmFailures} ${llmFailures === 1 ? "time" : "times"} today.`);
+
   deps.log.emit({
     type: "summary.daily", message: lines.join(" "),
     data: {
-      equity: account.equity, dayPct, botPct: benchmark?.botPct ?? null, spyPct: benchmark?.spyPct ?? null, trades: fills.length, positions: held.length,
+      equity: account.equity, dayPct, botPct: benchmark?.botPct ?? null, spyPct: benchmark?.spyPct ?? null, trades: fills.length, positions: held.length, llmFailures,
     },
   });
   await deps.alerts.send(`Daily summary: ${signedPct(dayPct)}`, lines.join("\n"));

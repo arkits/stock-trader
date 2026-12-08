@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Intent, RunContext } from "../decider/types";
 import { openDb } from "../db";
 import { createEventLog } from "../log/events";
-import { NO_MARKET, TEST_FIELDS, TEST_SESSION, eventsOf } from "../testing";
+import { NO_MARKET, TEST_FIELDS, TEST_SESSION, eventsOf, testSnapshot } from "../testing";
 import { mergeIntents, ruleIntents } from "./rules";
 import { createThesis, getThesis, listOpenTheses, markEntered } from "./store";
 
@@ -30,6 +30,24 @@ test("intraday active thesis on the last tick → exit intent with intraday_clos
   s.add("WATCH", "intraday", false);
   expect(ruleIntents(s.ctx(), s.db, s.log)).toEqual([
     { thesisId: day.id, symbol: "DAY", action: "exit", trimFraction: null, reason: "intraday thesis closed at the last tick of the day", source: "rule", closeReason: "intraday_close" },
+  ]);
+});
+
+test("an active thesis trading at or below its stop gets an exit as a stop-out", () => {
+  const s = setup(false);
+  const under = s.add("UNDER", "days", true); // stop 96
+  const at = s.add("AT", "days", true);
+  s.add("OVER", "days", true);
+  s.add("WATCH", "days", false);
+  const ctx = {
+    ...s.ctx(),
+    snapshots: { UNDER: testSnapshot("UNDER", 95.5), OVER: testSnapshot("OVER", 96.01), WATCH: testSnapshot("WATCH", 90) },
+    // No snapshot for AT: the price the broker reports for the position is used instead.
+    positions: [{ symbol: "AT", qty: 10, avgEntryPrice: 100, marketValue: 960, currentPrice: 96, unrealizedPlPct: -4 }],
+  };
+  expect(ruleIntents(ctx, s.db, s.log).map((i) => [i.thesisId, i.action, i.source, i.closeReason])).toEqual([
+    [under.id, "exit", "rule", "stop"],
+    [at.id, "exit", "rule", "stop"],
   ]);
 });
 

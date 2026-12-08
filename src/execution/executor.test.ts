@@ -42,8 +42,11 @@ test("enter, partial fill of 20 of 50: thesis qty 20, stop qty 20", async () => 
   const thesis = s.watch();
   expect(await s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).toEqual({ submitted: true, filledQty: 20 });
   expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 20 });
-  expect(s.rows()[0]).toMatchObject({ role: "entry", status: "partially_filled", qty: 50, filledQty: 20 });
+  // The unfilled remainder is cancelled at once: the broker refuses a stop while a buy for the same stock is open.
+  expect(s.rows()[0]).toMatchObject({ role: "entry", status: "canceled", qty: 50, filledQty: 20 });
+  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("canceled");
   expect(s.openStops().map((o) => o.qty)).toEqual([20]);
+  expect(s.types()).not.toContain("stop.rejected");
 });
 
 test("enter, no fill within 10s: thesis stays watching, order left open, no stop", async () => {
@@ -199,4 +202,91 @@ test("a stop the broker refuses is logged as an error and alerted", async () => 
   await ensureStops(s.deps, 6, OPEN);
   expect(s.events().at(-1)).toMatchObject({ type: "stop.rejected", level: "error", symbol: "XYZ" });
   expect(s.alerts.map((a) => a.title)).toEqual(["No stop on XYZ"]);
+});
+
+/** Marks the resting stop as filled at the broker, as if the price fell through it since the last reconcile. */
+function stopOut(s: ReturnType<typeof execSetup>, price = 95.8) {
+  Object.assign(s.openStops()[0]!, { status: "filled", filledQty: s.openStops()[0]!.qty, filledAvgPrice: price, filledAt: "2026-12-08T15:07:00.000Z" });
+  s.fake.state.positions = [];
+}
+
+test("an exit after the stop already filled sells nothing and closes the thesis as a stop-out", async () => {
+  const s = execSetup();
+  s.fake.state.allowShort = true; // the broker would let the sale through and open a short
+  const thesis = await s.enter(50);
+  stopOut(s);
+  const result = await s.run(6, thesis, s.intent(thesis, "exit", { closeReason: "invalidated" }), sell(50, true));
+  expect(result).toEqual({ submitted: false, filledQty: 0 });
+  expect(s.submitted.filter((r) => r.type === "market")).toEqual([]);
+  expect(s.fake.state.positions).toEqual([]);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "stop", exitPrice: 95.8 });
+  expect(s.types()).toContain("order.skipped");
+});
+
+test("a sell is capped at the whole shares the broker holds", async () => {
+  const s = execSetup();
+  s.fake.state.allowShort = true;
+  const thesis = await s.enter(50);
+  // 20 shares were sold by hand; the resting stop was cut to match by the broker's owner.
+  s.fake.state.positions[0]!.qty = 30.4;
+  const result = await s.run(6, thesis, s.intent(thesis, "exit"), sell(50, true));
+  expect(result).toEqual({ submitted: true, filledQty: 30 });
+  expect(s.submitted.filter((r) => r.type === "market").map((r) => r.qty)).toEqual([30]);
+  expect(s.fake.state.positions.map((p) => Math.round(p.qty * 10) / 10)).toEqual([0.4]);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "thesis_exit" });
+});
+
+test("a sell with nothing held at the broker is skipped", async () => {
+  const s = execSetup();
+  s.fake.state.allowShort = true;
+  const thesis = await s.enter(50);
+  for (const stop of s.openStops()) stop.status = "canceled";
+  s.fake.state.positions = [];
+  expect(await s.run(6, thesis, s.intent(thesis, "trim"), sell(25, false))).toEqual({ submitted: false, filledQty: 0 });
+  expect(s.submitted.filter((r) => r.type === "market")).toEqual([]);
+  expect(s.fake.state.positions).toEqual([]);
+  expect(s.events().filter((e) => e.type === "order.skipped").map((e) => e.level)).toEqual(["warn"]);
+});
+
+test("an add that does not fill is cancelled and the stop is put back", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(30);
+  s.fake.state.fillMode = "none";
+  expect(await s.run(6, thesis, s.intent(thesis, "add"), buy(20))).toEqual({ submitted: true, filledQty: 0 });
+  expect(s.brokerOrder(`r6-t${thesis.id}-add`).status).toBe("canceled");
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 30, adds: 0 });
+  expect(s.openStops().map((o) => o.qty)).toEqual([30]);
+  expect(s.types()).not.toContain("order.rejected");
+});
+
+test("an add the broker refuses still leaves the position with its stop", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(30);
+  s.fake.state.failNext.submitOrder = new AlpacaError(403, "insufficient buying power");
+  expect(await s.run(6, thesis, s.intent(thesis, "add"), buy(20))).toEqual({ submitted: false, filledQty: 0 });
+  expect(s.openStops().map((o) => o.qty)).toEqual([30]);
+  expect(s.thesis(thesis.id)).toMatchObject({ qty: 30, adds: 0 });
+});
+
+test("a submit that errors after the broker accepted the order is picked up, not lost", async () => {
+  const s = execSetup();
+  const thesis = s.watch();
+  const real = s.deps.trading.submitOrder;
+  let failures = 1;
+  s.deps.trading.submitOrder = async (req) => {
+    const order = await real(req);
+    if (failures-- > 0) throw new AlpacaError(0, "network error: timeout");
+    return order;
+  };
+  expect(await s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).toEqual({ submitted: true, filledQty: 50 });
+  expect(s.rows().map((r) => [r.role, r.status, r.filledQty])).toEqual([["entry", "filled", 50], ["stop", "accepted", 0]]);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 50 });
+});
+
+test("a submit that fails with nothing at the broker still throws", async () => {
+  const s = execSetup();
+  const thesis = s.watch();
+  s.fake.state.failNext.submitOrder = new AlpacaError(0, "network error: timeout");
+  await expect(s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).rejects.toThrow("timeout");
+  expect(s.rows()).toEqual([]);
 });

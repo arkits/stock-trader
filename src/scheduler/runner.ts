@@ -4,6 +4,7 @@ import type { CalendarDay, TradingClient } from "../alpaca/types";
 import type { Config } from "../config";
 import type { Db } from "../db";
 import { runs } from "../db/schema";
+import { getSetting, setSetting } from "../db/settings";
 import { etDate } from "../lib/time";
 import { type Now, createEventLog } from "../log/events";
 import { type Slot, buildDaySchedule, dueSlot } from "./schedule";
@@ -14,6 +15,8 @@ export type RunRow = typeof runs.$inferSelect;
 
 const POLL_MS = 30_000;
 const DEFAULT_RUN_TIMEOUT_MS = 12 * 60_000;
+
+const LLM_ALERT_KEY = "llm_failing_alerted";
 
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const llmFailures = (row: RunRow | undefined): number => Number(row?.summary?.llmFailures ?? 0);
@@ -88,9 +91,15 @@ export function createRunner(deps: {
       await send("Recovered", `${label} finished ${current.status} after a failed run`, 5);
     }
 
+    // One alert when the model goes down, one when it is back. A run that asked the model nothing proves neither.
+    const alerted = getSetting(db, LLM_ALERT_KEY) === "true";
     const streak = recent.slice(0, 3);
-    if (streak.length === 3 && streak.every((r) => llmFailures(r) > 0) && llmFailures(recent[3]) === 0) {
+    if (!alerted && streak.length === 3 && streak.every((r) => llmFailures(r) > 0)) {
+      setSetting(db, LLM_ALERT_KEY, "true");
       await send("LLM failing", `Model calls failed in three runs in a row (latest: ${llmFailures(current)} in ${label})`, 8);
+    } else if (alerted && current.status !== "failed" && llmFailures(current) === 0 && Number(current.summary?.llmCalls ?? 0) > 0) {
+      setSetting(db, LLM_ALERT_KEY, "false");
+      await send("LLM recovered", `${label}: every model call answered`, 5);
     }
   }
 

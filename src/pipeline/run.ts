@@ -5,7 +5,7 @@ import type { Config } from "../config";
 import type { Db } from "../db";
 import { equitySnapshots, events, llmCalls, orders, theses } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
-import { type Decider, type Intent, LLM_FAILURE_EVENTS, type RunContext } from "../decider/types";
+import { type Decider, type Intent, LLM_FAILURE_EVENTS, LLM_SUCCESS_EVENTS, type RunContext } from "../decider/types";
 import { type ExecDeps, type TradeGate, executeDecision } from "../execution/executor";
 import { etDate, tradingDaysBetween } from "../lib/time";
 import type { Llm } from "../llm/types";
@@ -89,7 +89,9 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     await reconcile(exec, runId, gate);
 
     // 3. News.
-    const newItems = await ingestNews({ db, news: deps.news, universe, log, now: deps.now }, runId);
+    // Stamped with the run's start, like the reviews are: an item stored a few seconds into this run must not look
+    // newer than this run's own review, or the next review would be shown it a second time.
+    const newItems = await ingestNews({ db, news: deps.news, universe, log, now: () => now }, runId);
 
     // 4. Signals for every open thesis.
     const openTheses = listOpenTheses(db);
@@ -167,7 +169,9 @@ export function createRunHandler(deps: AppDeps): RunHandler {
           approvedEntries.push({ symbol: intent.symbol, qty: decision.qty, avgEntryPrice: decision.limitPrice, marketValue: 0, currentPrice: decision.limitPrice, unrealizedPlPct: 0 });
         }
       }
-      await executeDecision(exec, { runId, intent, thesis, decision, gate });
+      // The gate is read again for every order: the model calls above can take minutes, and the kill switch must
+      // stop a run that is already under way, not only the next one.
+      await executeDecision(exec, { runId, intent, thesis, decision, gate: tradeGate(deps, slot.canTrade, clock.isOpen) });
     };
 
     const sells = intents.filter((i) => i.action === "exit" || i.action === "trim");
@@ -220,7 +224,11 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       gate: gate.allowed ? "open" : gate.reason,
       equity: endAccount.equity,
     };
-    const status = emitted.some((e) => e.level === "error") ? ("partial" as const) : ("ok" as const);
+    // One failed call among many is noise. More failures than answers means the model is effectively down, and a run
+    // that could not think must not read as healthy.
+    const llmAnswers = countOf(...LLM_SUCCESS_EVENTS);
+    const modelDown = summary.llmFailures > 0 && summary.llmFailures > llmAnswers;
+    const status = emitted.some((e) => e.level === "error") || modelDown ? ("partial" as const) : ("ok" as const);
     log.emit({ type: "run.finished", message: `${status}: ${summary.reviews} reviews, ${summary.drafts} drafts, ${summary.ordersSubmitted} orders`, data: summary });
     return { status, summary };
   };

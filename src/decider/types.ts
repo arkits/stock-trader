@@ -41,3 +41,5 @@ export interface Decider {
 
 /** Event types that mean a model call failed. The run summary counts them as `llmFailures`. */
 export const LLM_FAILURE_EVENTS = ["triage.failed", "thesis.review_failed", "thesis.draft_failed", "postmortem.failed"] as const;
+/** Their counterparts: one per model call that came back usable. */
+export const LLM_SUCCESS_EVENTS = ["triage.result", "thesis.reviewed", "thesis.created", "thesis.passed", "thesis.postmortem"] as const;
