@@ -18,6 +18,8 @@ export type SignalSnapshot = {
   price: {
     last: number | null;
     dayPct: number | null;
+    /** The last completed session's close against the one before it. Before the open this is "yesterday's move". */
+    prevDayPct: number | null;
     gapPct: number | null;
     sinceReviewPct: number | null;
     sinceCatalystPct: number | null;
@@ -39,6 +41,7 @@ export type SignalSnapshot = {
 
 export const INDEX_SYMBOLS = ["SPY", "QQQ", "IWM"] as const;
 const DAILY_BARS = 260;
+const LIGHT_DAILY_BARS = 22;
 const INTRADAY_BARS = 8;
 /** Asked for so that eight regular-hours bars survive after pre-market and after-hours prints are dropped. */
 const INTRADAY_FETCH = 48;
@@ -100,6 +103,7 @@ export function computeSnapshot(input: {
     price: {
       last,
       dayPct,
+      prevDayPct: pct(closes.at(-2) ?? null, prevClose),
       gapPct: today ? pct(prevClose, today.o) : null,
       sinceReviewPct: pct(input.priceAtLastReview, last),
       sinceCatalystPct: pct(input.priceAtCatalyst, last),
@@ -128,14 +132,16 @@ export async function buildSnapshots(
   deps: { marketData: MarketDataClient; now: Now },
   symbols: string[],
   refs: Record<string, { priceAtLastReview: number | null; priceAtCatalyst: number | null }>,
-  session: CalendarDay | null
+  session: CalendarDay | null,
+  opts: { light?: boolean } = {}
 ): Promise<{ snapshots: Record<string, SignalSnapshot>; market: MarketContext }> {
   const all = [...new Set([...symbols, ...INDEX_SYMBOLS])];
+  // The light form is for screening hundreds of symbols: enough for price, day change and the 20-day averages, nothing more.
   const [daily, intraday, trades, quotes] = await Promise.all([
-    deps.marketData.getDailyBars(all, DAILY_BARS),
-    deps.marketData.getIntradayBars(all, INTRADAY_FETCH),
+    deps.marketData.getDailyBars(all, opts.light ? LIGHT_DAILY_BARS : DAILY_BARS),
+    opts.light ? {} : deps.marketData.getIntradayBars(all, INTRADAY_FETCH),
     deps.marketData.getLatestTrades(all),
-    deps.marketData.getLatestQuotes(all),
+    opts.light ? {} : deps.marketData.getLatestQuotes(all),
   ]);
   const now = deps.now();
 
@@ -143,9 +149,9 @@ export async function buildSnapshots(
     computeSnapshot({
       symbol,
       daily: daily[symbol] ?? [],
-      intraday: (intraday[symbol] ?? []).filter((b) => isRegularHours(new Date(b.t))).slice(-INTRADAY_BARS),
+      intraday: ((intraday as Record<string, Bar[]>)[symbol] ?? []).filter((b) => isRegularHours(new Date(b.t))).slice(-INTRADAY_BARS),
       last: trades[symbol] ?? null,
-      quote: quotes[symbol] ?? null,
+      quote: (quotes as Record<string, Quote>)[symbol] ?? null,
       now,
       session,
       priceAtLastReview: refs[symbol]?.priceAtLastReview ?? null,

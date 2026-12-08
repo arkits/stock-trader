@@ -8,4 +8,6 @@ dashboard/tsconfig.tsbuildinfo
 data/
 *.db
 *.log
-.DS_Store.superpowers/
+.DS_Store
+.superpowers/
+

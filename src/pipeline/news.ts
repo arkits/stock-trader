@@ -105,3 +105,21 @@ export function headlineCounts(db: Db, symbol: string, now: Date): { last24h: nu
     .get();
   return { last24h: Number(row?.last24h ?? 0), last7d: Number(row?.last7d ?? 0) };
 }
+
+/**
+ * Headlines published per symbol over the last 7 days, for every symbol at once, and how many days that history
+ * really spans (the bot may have been collecting news for less than a week).
+ */
+export function headlineBaseline(db: Db, now: Date): { counts: Map<string, number>; days: number } {
+  const weekAgo = new Date(now.getTime() - 7 * DAY_MS).toISOString();
+  const rows = db
+    .select({ symbol: newsSymbols.symbol, n: sql<number>`count(*)` })
+    .from(newsSymbols)
+    .innerJoin(news, eq(news.id, newsSymbols.newsId))
+    .where(gte(news.createdAt, weekAgo))
+    .groupBy(newsSymbols.symbol)
+    .all();
+  const oldest = db.select({ t: sql<string | null>`min(${news.createdAt})` }).from(news).where(gte(news.createdAt, weekAgo)).get()?.t;
+  const span = oldest ? (now.getTime() - new Date(oldest).getTime()) / DAY_MS : 0;
+  return { counts: new Map(rows.map((r) => [r.symbol, Number(r.n)])), days: Math.min(7, Math.max(1, span)) };
+}

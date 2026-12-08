@@ -44,7 +44,7 @@ test("calls query with the single-shot options", async () => {
 
 test("reads structured_output from a success result", async () => {
   const { query } = fakeQuery([{ type: "system", subtype: "init" }, success]);
-  const res = await createClaudeSdkProvider({ query }).generate(req, "m", signal);
+  const res = await createClaudeSdkProvider({ query }).generate(req, "claude-haiku-5-5", signal);
   expect(res).toEqual({
     data: { a: 1 }, raw: '{"a":1}', model: "claude-haiku-5-5",
     usage: { inputTokens: 5, outputTokens: 3, costUsd: 0.01 },
@@ -86,4 +86,40 @@ test("a stream that throws with no result → other", async () => {
   const err = await createClaudeSdkProvider({ query }).generate(req, "m", signal).catch((e) => e);
   expect(err).toBeInstanceOf(LlmError);
   expect(err.kind).toBe("other");
+});
+
+test("records the model that was asked for, not a helper model the SDK also used, and counts cached input tokens", async () => {
+  const provider = createClaudeSdkProvider({
+    query: async function* () {
+      yield {
+        type: "result", subtype: "success", is_error: false, structured_output: { ok: true }, total_cost_usd: 0.06,
+        usage: { input_tokens: 2, cache_creation_input_tokens: 1500, cache_read_input_tokens: 700, output_tokens: 900 },
+        modelUsage: {
+          "claude-haiku-5-5-20260101": { inputTokens: 300, outputTokens: 20, costUSD: 0.001 },
+          "claude-opus-5-5-20260201": { inputTokens: 2, outputTokens: 900, costUSD: 0.059 },
+        },
+      };
+    },
+  });
+  const res = await provider.generate(
+    { tier: "strong", purpose: "thesis.review", system: "s", user: "u", schema: z.object({ ok: z.boolean() }) },
+    "claude-opus-5-5",
+    new AbortController().signal
+  );
+  expect(res.model).toBe("claude-opus-5-5-20260201");
+  expect(res.usage).toEqual({ inputTokens: 2202, outputTokens: 900, costUsd: 0.06 });
+});
+
+test("falls back to the requested model name when the SDK reports no matching usage", async () => {
+  const provider = createClaudeSdkProvider({
+    query: async function* () {
+      yield { type: "result", subtype: "success", structured_output: { ok: true }, modelUsage: { "some-helper": { outputTokens: 5 } } };
+    },
+  });
+  const res = await provider.generate(
+    { tier: "cheap", purpose: "triage", system: "s", user: "u", schema: z.object({ ok: z.boolean() }) },
+    "claude-haiku-5-5",
+    new AbortController().signal
+  );
+  expect(res.model).toBe("claude-haiku-5-5");
 });

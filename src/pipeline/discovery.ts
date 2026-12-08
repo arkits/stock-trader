@@ -7,11 +7,19 @@ import type { Candidate } from "../decider/types";
 import { type Llm, LlmError } from "../llm/types";
 import type { EventLog, Now } from "../log/events";
 import { listOpenTheses } from "../thesis/store";
-import { headlineCounts } from "./news";
-import { type MarketContext, buildSnapshots } from "./signals";
+import { headlineBaseline, headlineCounts } from "./news";
+import { type MarketContext, type SignalSnapshot, buildSnapshots } from "./signals";
 
-/** How many symbols get market data before the liquidity filter. Bounds the cost of a busy news day. */
-const PREFILTER_LIMIT = 40;
+/** Most symbols screened in one run. Bounds the market-data cost of a very busy news day. */
+const SCREEN_LIMIT = 600;
+/** A move beyond this adds nothing more to the ranking; it mostly means a data glitch or a tiny float. */
+const MOVE_CAP_PCT = 20;
+
+/** How far the price has moved on the news, in percent. Until today's session prints, yesterday's move is the reaction. */
+function reaction(snap: SignalSnapshot): number {
+  const today = Math.abs(snap.price.dayPct ?? 0);
+  return snap.volume.today === null ? Math.max(today, Math.abs(snap.price.prevDayPct ?? 0)) : today;
+}
 
 /**
  * Turns this run's new headlines into at most a few symbols worth a drafting call:
@@ -42,36 +50,56 @@ export async function discover(
   }
   if (bySymbol.size === 0) return [];
 
+  // News interest: how much of this run's news is really about the symbol, against how much it usually gets.
+  // A headline shared by five tickers counts a fifth for each, so a broker named in other companies' analyst notes
+  // does not crowd out a company with one headline of its own; the log keeps ten headlines from counting ten times one.
+  const baseline = headlineBaseline(db, deps.now());
   const newest = (items: NewsItem[]) => items.reduce((max, n) => (n.createdAt > max ? n.createdAt : max), "");
-  const ranked = [...bySymbol.entries()]
-    .map(([symbol, news]) => ({ symbol, news: [...news].sort((x, y) => x.createdAt.localeCompare(y.createdAt)), newest: newest(news) }))
-    .sort((x, y) => y.news.length - x.news.length || y.newest.localeCompare(x.newest) || x.symbol.localeCompare(y.symbol))
-    .slice(0, PREFILTER_LIMIT);
+  const byInterest = [...bySymbol.entries()]
+    .map(([symbol, news]) => {
+      const weight = news.reduce((sum, n) => sum + 1 / Math.max(1, n.symbols.length), 0);
+      const usualPerDay = Math.max(0, (baseline.counts.get(symbol) ?? 0) - news.length) / baseline.days;
+      return {
+        symbol,
+        news: [...news].sort((x, y) => x.createdAt.localeCompare(y.createdAt)),
+        newest: newest(news),
+        interest: Math.log2(1 + weight) / (1 + usualPerDay),
+      };
+    })
+    .sort((x, y) => y.interest - x.interest || y.newest.localeCompare(x.newest) || x.symbol.localeCompare(y.symbol))
+    .slice(0, SCREEN_LIMIT);
 
-  const { snapshots } = await buildSnapshots(deps, ranked.map((r) => r.symbol), {}, a.session);
-
+  // Screen all of them with light market data: the hard filters, and whether the price is reacting.
+  const screen = await buildSnapshots(deps, byInterest.map((r) => r.symbol), {}, a.session, { light: true });
   const dropped: Array<{ symbol: string; reason: string }> = [];
-  const passed = ranked.filter((r) => {
-    const snap = snapshots[r.symbol]!;
-    const reason =
-      snap.price.last === null ? "no_price"
-      : snap.price.last < limits.minPrice ? "price_below_min"
-      : snap.volume.avgDollarVolume20d === null ? "no_volume_history"
-      : snap.volume.avgDollarVolume20d < limits.minAvgDollarVolume ? "dollar_volume_below_min"
-      : null;
-    if (reason) dropped.push({ symbol: r.symbol, reason });
-    return reason === null;
-  });
+  const passed = byInterest
+    .filter((r) => {
+      const snap = screen.snapshots[r.symbol]!;
+      const reason =
+        snap.price.last === null ? "no_price"
+        : snap.price.last < limits.minPrice ? "price_below_min"
+        : snap.volume.avgDollarVolume20d === null ? "no_volume_history"
+        : snap.volume.avgDollarVolume20d < limits.minAvgDollarVolume ? "dollar_volume_below_min"
+        : null;
+      if (reason) dropped.push({ symbol: r.symbol, reason });
+      return reason === null;
+    })
+    // News with a price reaction is a stock in play; news the market shrugged at usually is not.
+    .map((r) => ({ ...r, score: r.interest * (1 + Math.min(reaction(screen.snapshots[r.symbol]!), MOVE_CAP_PCT)) }))
+    .sort((x, y) => y.score - x.score || y.newest.localeCompare(x.newest) || x.symbol.localeCompare(y.symbol));
   if (dropped.length) {
+    const counts: Record<string, number> = {};
+    for (const d of dropped) counts[d.reason] = (counts[d.reason] ?? 0) + 1;
     log.emit({
       type: "discovery.filtered",
-      message: `${dropped.length} of ${ranked.length} symbols dropped by price and liquidity filters`,
-      data: { dropped, considered: bySymbol.size },
+      message: `${dropped.length} of ${byInterest.length} symbols dropped by price and liquidity filters`,
+      data: { counts, dropped: dropped.slice(0, 100), withNews: bySymbol.size, screened: byInterest.length },
     });
   }
 
   const sent = passed.slice(0, limits.maxTriageCandidates);
   if (sent.length === 0) return [];
+  const { snapshots } = await buildSnapshots(deps, sent.map((c) => c.symbol), {}, a.session);
   const now = deps.now();
   const prompt = triagePrompt({
     now,

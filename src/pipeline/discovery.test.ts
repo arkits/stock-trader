@@ -150,3 +150,87 @@ test("the triage prompt tells the model to treat news text as data", async () =>
   expect(system).toMatch(/ignore/i);
   expect(JSON.parse(user).candidates[0]).toMatchObject({ symbol: "GOOD", headlines: [{ headline: "GOOD news", ageMinutes: 10 }] });
 });
+
+test("a symbol that is the subject of its headlines outranks one tagged along in many shared headlines", async () => {
+  const s = setup();
+  for (const sym of ["BANK", "SOLO", "TA", "TB", "TC", "TD"]) s.liquid(sym);
+  // BANK is the broker named in five analyst notes about other companies; SOLO has two headlines of its own.
+  const shared = Array.from({ length: 5 }, (_, i) => ({ ...headline("BANK", 5 + i), symbols: ["BANK", "TA", "TB", "TC", "TD"] }));
+  await s.run([...shared, headline("SOLO", 30), headline("SOLO", 31)]);
+  expect(s.sent()[0]).toBe("SOLO");
+  expect(s.sent().indexOf("BANK")).toBeGreaterThan(0);
+});
+
+test("unusual news flow outranks a symbol that is always in the news", async () => {
+  const s = setup();
+  s.liquid("NOISY");
+  s.liquid("QUIET");
+  const { news: newsTable, newsSymbols } = await import("../db/schema");
+  for (let i = 0; i < 70; i++) {
+    const createdAt = new Date(now.getTime() - (i + 1) * 2 * 3_600_000).toISOString(); // spread over the last six days
+    s.db.insert(newsTable).values({ id: 9000 + i, createdAt, headline: "h", summary: "s", source: "x", url: "u", symbols: ["NOISY"], ingestedAt: createdAt, runId: 0 }).run();
+    s.db.insert(newsSymbols).values({ newsId: 9000 + i, symbol: "NOISY" }).run();
+  }
+  await s.run([headline("NOISY", 1), headline("NOISY", 2), headline("NOISY", 3), headline("QUIET", 40), headline("QUIET", 41)]);
+  expect(s.sent()).toEqual(["QUIET", "NOISY"]);
+});
+
+test("a stock moving on its news outranks a busier one that is flat", async () => {
+  const s = setup();
+  s.liquid("FLAT");
+  s.liquid("MOVER");
+  s.fake.state.trades.MOVER = 108; // +8% against the last close of 100
+  await s.run([...Array.from({ length: 6 }, (_, i) => headline("FLAT", 5 + i)), headline("MOVER", 50)]);
+  expect(s.sent()).toEqual(["MOVER", "FLAT"]);
+});
+
+test("every symbol with news is screened, so a liquid mover is found behind many illiquid names", async () => {
+  const s = setup();
+  const items: NewsItem[] = [];
+  for (let i = 0; i < 60; i++) {
+    const sym = `T${String.fromCharCode(65 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`;
+    s.liquid(sym, 10, 1000); // far too thin to trade
+    items.push(headline(sym, 1), headline(sym, 2), headline(sym, 3));
+  }
+  s.liquid("REAL");
+  await s.run([...items, headline("REAL", 300)]);
+  expect(s.sent()).toEqual(["REAL"]);
+  const filtered = eventsOf(s.db).find((e) => e.type === "discovery.filtered")!;
+  expect((filtered.data as { counts: Record<string, number> }).counts).toEqual({ dollar_volume_below_min: 60 });
+});
+
+test("the wide screen uses light market data and only the finalists get full snapshots", async () => {
+  const s = setup();
+  const daily: Array<[number, number]> = [];
+  const real = s.fake.marketData.getDailyBars;
+  s.fake.marketData.getDailyBars = (symbols, days) => (daily.push([symbols.length, days]), real(symbols, days));
+  for (const sym of ["AAA", "BBB"]) s.liquid(sym);
+  s.liquid("THIN", 10, 1000);
+  await s.run([headline("AAA"), headline("BBB"), headline("THIN")]);
+  expect(daily).toEqual([[6, 22], [5, 260]]); // three symbols plus SPY, QQQ, IWM; then the two survivors plus the indexes
+});
+
+test("before today's session has printed, yesterday's move counts as the reaction", async () => {
+  const s = setup();
+  s.liquid("FLAT");
+  s.liquid("YDAY");
+  const bars = s.fake.state.dailyBars.YDAY!;
+  bars[bars.length - 1] = { ...bars.at(-1)!, c: 110 }; // +10% in the last completed session
+  s.fake.state.trades.YDAY = 110;
+  await s.run([...Array.from({ length: 4 }, (_, i) => headline("FLAT", 5 + i)), headline("YDAY", 600)]);
+  expect(s.sent()).toEqual(["YDAY", "FLAT"]);
+});
+
+test("usual news flow is judged over the history that exists, so one day of history is enough", async () => {
+  const s = setup();
+  s.liquid("NOISY");
+  s.liquid("QUIET");
+  const { news: newsTable, newsSymbols } = await import("../db/schema");
+  for (let i = 0; i < 12; i++) {
+    const createdAt = new Date(now.getTime() - (20 + i) * 3_600_000).toISOString(); // all of it from yesterday
+    s.db.insert(newsTable).values({ id: 8000 + i, createdAt, headline: "h", summary: "s", source: "x", url: "u", symbols: ["NOISY"], ingestedAt: createdAt, runId: 0 }).run();
+    s.db.insert(newsSymbols).values({ newsId: 8000 + i, symbol: "NOISY" }).run();
+  }
+  await s.run([...Array.from({ length: 6 }, (_, i) => headline("NOISY", 1 + i)), headline("QUIET", 40)]);
+  expect(s.sent()).toEqual(["QUIET", "NOISY"]);
+});

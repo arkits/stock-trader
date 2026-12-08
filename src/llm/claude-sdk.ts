@@ -14,7 +14,7 @@ type ResultMessage = {
   errors?: string[];
   result?: string;
   total_cost_usd?: number;
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: { input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; output_tokens?: number };
   modelUsage?: Record<string, unknown>;
 };
 
@@ -80,9 +80,12 @@ export function createClaudeSdkProvider(opts: { query?: QueryFn } = {}): LlmProv
       return {
         data: parsed.data,
         raw: JSON.stringify(result.structured_output),
-        model: Object.keys(result.modelUsage ?? {})[0] ?? model,
+        // modelUsage also lists helper models the SDK ran on the side; report the one this call asked for.
+        model: Object.keys(result.modelUsage ?? {}).find((name) => name.startsWith(model)) ?? model,
         usage: {
-          inputTokens: result.usage?.input_tokens ?? null,
+          inputTokens: result.usage
+            ? (result.usage.input_tokens ?? 0) + (result.usage.cache_creation_input_tokens ?? 0) + (result.usage.cache_read_input_tokens ?? 0)
+            : null,
           outputTokens: result.usage?.output_tokens ?? null,
           costUsd: result.total_cost_usd ?? null,
         },

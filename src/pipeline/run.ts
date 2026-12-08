@@ -1,0 +1,214 @@
+import { and, eq, gt, gte } from "drizzle-orm";
+import type { Alerts } from "../alerts";
+import type { MarketDataClient, NewsClient, Position, TradingClient } from "../alpaca/types";
+import type { Config } from "../config";
+import type { Db } from "../db";
+import { equitySnapshots, events, llmCalls, orders, theses } from "../db/schema";
+import { getSetting, setSetting } from "../db/settings";
+import { type Decider, type Intent, LLM_FAILURE_EVENTS, type RunContext } from "../decider/types";
+import { type ExecDeps, type TradeGate, executeDecision } from "../execution/executor";
+import { etDate, tradingDaysBetween } from "../lib/time";
+import type { Llm } from "../llm/types";
+import { type EventLog, type Now, createEventLog } from "../log/events";
+import { evaluate } from "../risk/engine";
+import type { RunHandler } from "../scheduler/runner";
+import { mergeIntents, ruleIntents } from "../thesis/rules";
+import { getThesis, lastReviews, listOpenTheses } from "../thesis/store";
+import { discover } from "./discovery";
+import { ingestNews } from "./news";
+import { reconcile } from "./reconcile";
+import { buildSnapshots } from "./signals";
+import { createUniverse } from "./universe";
+
+export type AppDeps = {
+  config: Config;
+  db: Db;
+  trading: TradingClient;
+  marketData: MarketDataClient;
+  news: NewsClient;
+  llm: Llm;
+  alerts: Alerts;
+  /** Builds the decider for one run, bound to that run's event log. */
+  deciderFor: (log: EventLog) => Decider;
+  now: Now;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+/** Called near the end of a run, after trading. The post-close work (post-mortems, daily summary) plugs in here. */
+export type AfterTrading = (a: { runId: number; log: EventLog; ctx: RunContext }) => Promise<void>;
+
+const DAY_MS = 86_400_000;
+
+/** Kill switch and dry run win over everything: under either, not even a stop order is sent. */
+function tradeGate(deps: AppDeps, canTrade: boolean, marketOpen: boolean): TradeGate {
+  if (getSetting(deps.db, "trading_enabled") === "false") return { allowed: false, reason: "kill_switch" };
+  if (deps.config.dryRun) return { allowed: false, reason: "dry_run" };
+  if (!canTrade || !marketOpen) return { allowed: false, reason: "run_no_trade" };
+  return { allowed: true };
+}
+
+/**
+ * One run of the fixed pipeline: preflight → reconcile → news → signals → discovery → decide → risk → execute → wrap-up.
+ * Any broker outage throws and fails the run; the next run's reconcile repairs whatever was left half-done.
+ */
+export function createRunHandler(deps: AppDeps, afterTrading?: AfterTrading): RunHandler {
+  const { db, config } = deps;
+  const universe = createUniverse(deps.trading, deps.now);
+
+  return async ({ id: runId, slot, session }) => {
+    const log = createEventLog(db, runId, { now: deps.now });
+    const exec: ExecDeps = { db, trading: deps.trading, log, alerts: deps.alerts, now: deps.now, sleep: deps.sleep };
+    const now = deps.now();
+    log.emit({ type: "run.started", message: `${slot.kind} run for ${slot.scheduledFor}`, data: { ...slot, session } });
+
+    // 1. Preflight.
+    const [clock, account] = await Promise.all([deps.trading.getClock(), deps.trading.getAccount()]);
+    const gate = tradeGate(deps, slot.canTrade, clock.isOpen);
+    log.emit({
+      type: "run.preflight", message: gate.allowed ? "trading allowed" : `no orders this run: ${gate.reason}`,
+      data: { gate, marketOpen: clock.isOpen, equity: account.equity, cash: account.cash, lastEquity: account.lastEquity },
+    });
+    const lossFloor = account.lastEquity * (1 - config.risk.dailyLossLimitPct);
+    if (account.equity <= lossFloor) {
+      const day = session?.date ?? etDate(now);
+      if (getSetting(db, "loss_limit_alerted_on") !== day) {
+        setSetting(db, "loss_limit_alerted_on", day);
+        const message = `Equity $${account.equity.toFixed(2)} is ${((1 - account.equity / account.lastEquity) * 100).toFixed(2)}% under the previous close. No new entries today; exits still run.`;
+        log.emit({ type: "risk.daily_loss_limit", level: "warn", message, data: { equity: account.equity, lastEquity: account.lastEquity } });
+        await deps.alerts.send("Daily loss limit hit", message, 8);
+      }
+    }
+
+    // 2. Reconcile with the broker.
+    await reconcile(exec, runId, gate);
+
+    // 3. News.
+    const newItems = await ingestNews({ db, news: deps.news, universe, log, now: deps.now }, runId);
+
+    // 4. Signals for every open thesis.
+    const openTheses = listOpenTheses(db);
+    const refs: Record<string, { priceAtLastReview: number | null; priceAtCatalyst: number | null }> = {};
+    for (const thesis of openTheses) {
+      refs[thesis.symbol] = { priceAtLastReview: lastReviews(db, thesis.id, 1)[0]?.price ?? null, priceAtCatalyst: thesis.catalystPrice };
+    }
+    const { snapshots, market } = await buildSnapshots(deps, openTheses.map((t) => t.symbol), refs, session);
+
+    // 5. Discovery. After the close there is nothing to act on until tomorrow's pre-market run.
+    const candidates =
+      slot.kind === "postclose"
+        ? []
+        : await discover({ db, llm: deps.llm, log, marketData: deps.marketData, config, now: deps.now }, { runId, newItems, session, market });
+
+    // 6. Decide.
+    const calendar = await deps.trading.getCalendar(etDate(new Date(now.getTime() - 14 * DAY_MS)), etDate(now));
+    const tradingDaysSince = (iso: string) => tradingDaysBetween(calendar, iso, now.toISOString());
+    let positions = await deps.trading.getPositions();
+    const ctx: RunContext = {
+      runId, slot, now, session, account, positions, openTheses, candidates, snapshots, market, tradingDaysSince,
+    };
+    const proposed = await deps.deciderFor(log).decide(ctx);
+    const intents = mergeIntents(proposed, ruleIntents(ctx, db, log, { watchTtlTradingDays: config.risk.watchTtlTradingDays }));
+
+    // 7. Risk and execution: sells first, so exits never wait behind entries and their cash is visible to the buys.
+    const priced = intents.length ? await deps.marketData.getLatestTrades([...new Set(intents.map((i) => i.symbol))]) : {};
+    const priceOf = (symbol: string): number | null =>
+      priced[symbol] ?? snapshots[symbol]?.price.last ?? candidates.find((c) => c.symbol === symbol)?.snapshot.price.last ?? null;
+    const minutesToClose = session ? (new Date(session.close).getTime() - now.getTime()) / 60_000 : null;
+    const sessionOpen = session?.open ?? now.toISOString();
+    let entriesToday = db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.role, "entry"), gt(orders.filledQty, 0), gte(orders.submittedAt, sessionOpen)))
+      .all().length;
+    const stoppedOutRecently = (symbol: string): boolean =>
+      db
+        .select({ closedAt: theses.closedAt })
+        .from(theses)
+        .where(and(eq(theses.symbol, symbol), eq(theses.closeReason, "stop")))
+        .all()
+        .some((t) => t.closedAt !== null && tradingDaysSince(t.closedAt) < config.risk.cooldownTradingDays);
+
+    let riskAccount = account;
+    let committedCash = 0;
+    const approvedEntries: Position[] = [];
+    const handle = async (intent: Intent): Promise<void> => {
+      const thesis = getThesis(db, intent.thesisId);
+      if (!thesis || thesis.symbol !== intent.symbol) {
+        log.emit({ type: "intent.dropped", level: "warn", symbol: intent.symbol, thesisId: intent.thesisId, message: "the intent names a thesis that does not exist for this symbol", data: intent });
+        return;
+      }
+      const decision = evaluate({
+        intent, thesis, price: priceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
+        entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: config.risk,
+      });
+      if (!decision.ok) {
+        log.emit({
+          type: "risk.rejected", symbol: intent.symbol, thesisId: thesis.id, message: `${intent.action} rejected by ${decision.rule}: ${decision.detail}`,
+          data: { rule: decision.rule, detail: decision.detail, action: intent.action, source: intent.source, reason: intent.reason },
+        });
+        return;
+      }
+      log.emit({
+        type: "risk.approved", symbol: intent.symbol, thesisId: thesis.id,
+        message: `${intent.action} ${decision.qty} ${intent.symbol}${decision.side === "buy" ? ` limit ${decision.limitPrice}` : ""}`,
+        data: { ...decision, action: intent.action, source: intent.source, reason: intent.reason },
+      });
+      if (decision.side === "buy") {
+        // Reserve before sending: the account figures above are from the start of the run.
+        committedCash += decision.qty * decision.limitPrice;
+        if (intent.action === "enter") {
+          entriesToday++;
+          approvedEntries.push({ symbol: intent.symbol, qty: decision.qty, avgEntryPrice: decision.limitPrice, marketValue: 0, currentPrice: decision.limitPrice, unrealizedPlPct: 0 });
+        }
+      }
+      await executeDecision(exec, { runId, intent, thesis, decision, gate });
+    };
+
+    const sells = intents.filter((i) => i.action === "exit" || i.action === "trim");
+    const buys = intents
+      .filter((i) => i.action === "enter" || i.action === "add")
+      .map((intent) => ({ intent, confidence: getThesis(db, intent.thesisId)?.current.confidence ?? 0 }))
+      .sort((a, b) => b.confidence - a.confidence)
+      .map((b) => b.intent);
+    for (const intent of sells) await handle(intent);
+    if (sells.length && buys.length) {
+      [riskAccount, positions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
+    }
+    for (const intent of buys) await handle(intent);
+
+    // The post-close work, when this handler was built with it.
+    if (afterTrading) await afterTrading({ runId, log, ctx });
+
+    // 8. Wrap-up.
+    const [endAccount, endPositions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
+    const invested = endPositions.reduce((sum, p) => sum + p.marketValue, 0);
+    db.insert(equitySnapshots)
+      .values({ runId, ts: now.toISOString(), equity: endAccount.equity, cash: endAccount.cash, invested, spyPrice: market.spyPrice })
+      .run();
+    if (market.spyPrice !== null && getSetting(db, "benchmark_start") === null) {
+      setSetting(db, "benchmark_start", now.toISOString());
+      setSetting(db, "benchmark_spy_price", String(market.spyPrice));
+      setSetting(db, "benchmark_equity", String(endAccount.equity));
+    }
+
+    // 9. Summary.
+    const emitted = db.select({ type: events.type, level: events.level }).from(events).where(eq(events.runId, runId)).all();
+    const countOf = (...types: string[]) => emitted.filter((e) => types.includes(e.type)).length;
+    const summary = {
+      newsInserted: newItems.length,
+      candidates: candidates.length,
+      reviews: countOf("thesis.reviewed"),
+      drafts: countOf("thesis.created"),
+      intents: intents.length,
+      ordersSubmitted: countOf("order.submitted"),
+      rejections: countOf("risk.rejected"),
+      llmCalls: db.select({ id: llmCalls.id }).from(llmCalls).where(eq(llmCalls.runId, runId)).all().length,
+      llmFailures: countOf(...LLM_FAILURE_EVENTS),
+      gate: gate.allowed ? "open" : gate.reason,
+      equity: endAccount.equity,
+    };
+    const status = emitted.some((e) => e.level === "error") ? ("partial" as const) : ("ok" as const);
+    log.emit({ type: "run.finished", message: `${status}: ${summary.reviews} reviews, ${summary.drafts} drafts, ${summary.ordersSubmitted} orders`, data: summary });
+    return { status, summary };
+  };
+}

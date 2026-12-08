@@ -1,0 +1,325 @@
+import { expect, test } from "bun:test";
+import { createApp, type AppDeps } from "../app";
+import { createFakeAlpaca } from "../alpaca/fake";
+import { AlpacaError, type NewsItem } from "../alpaca/types";
+import { openDb } from "../db";
+import { equitySnapshots, orders, runs } from "../db/schema";
+import { getSetting, setSetting } from "../db/settings";
+import type { Decider, Intent } from "../decider/types";
+import { createFakeLlm } from "../llm/fake";
+import { LlmError, type LlmRequest } from "../llm/types";
+import type { RunOutcome } from "../scheduler/runner";
+import type { Slot } from "../scheduler/schedule";
+import { TEST_FIELDS, TEST_SESSION, dailyHistory, eventsOf, testConfig } from "../testing";
+import { createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered } from "../thesis/store";
+import { createRunHandler } from "./run";
+
+const keep = { verdict: "keep", action: "none", trimFraction: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
+const draft = (over: Record<string, unknown> = {}, enterNow = true) => ({
+  decision: "thesis", reason: "clean catalyst", enterNow,
+  thesis: {
+    catalyst: "Raised guidance", rationale: "Estimates move up", horizon: "days", reviewBy: "2026-12-15", entryMaxPrice: 101, targetPrice: 112,
+    stopPrice: 96, invalidation: ["Guidance walked back"], confidence: 0.7, ...over,
+  },
+});
+const headline = (id: number, symbol: string, createdAt = "2026-12-08T14:50:00.000Z"): NewsItem => ({
+  id, createdAt, headline: `${symbol} raises guidance`, summary: "Full-year outlook lifted.", source: "benzinga", url: "https://x", symbols: [symbol],
+});
+
+function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["deciderFor"] } = {}) {
+  const db = openDb(":memory:");
+  const fake = createFakeAlpaca({
+    assets: ["XYZ", "ABC", "SPY", "QQQ", "IWM"].map((symbol) => ({ symbol, tradable: true, status: "active", exchange: "NASDAQ" })),
+    dailyBars: { XYZ: dailyHistory(30), ABC: dailyHistory(30), SPY: dailyHistory(60, 600), QQQ: dailyHistory(60, 500), IWM: dailyHistory(60, 200) },
+    trades: { XYZ: 100, ABC: 100, SPY: 606, QQQ: 500, IWM: 200 },
+    calendar: [{ date: "2026-12-07", open: "2026-12-07T14:30:00.000Z", close: "2026-12-07T21:00:00.000Z" }, TEST_SESSION],
+  });
+  const clock = { t: new Date("2026-12-08T15:00:05.000Z") };
+  fake.state.clock.now = clock.t.toISOString();
+  const answers: { triage: unknown; drafts: Record<string, unknown>; reviews: Record<string, unknown> } = {
+    triage: null, drafts: {}, reviews: {},
+  };
+  const llm = createFakeLlm((req: LlmRequest<unknown>) => {
+    const answer =
+      req.purpose === "triage"
+        ? (answers.triage ?? {
+            items: (JSON.parse(req.user).candidates as Array<{ symbol: string }>).map((c) => ({
+              symbol: c.symbol, material: true, direction: "bullish", novelty: "new", reason: "real catalyst",
+            })),
+          })
+        : req.purpose === "thesis.draft" ? (answers.drafts[req.symbol!] ?? draft())
+        : (answers.reviews[req.symbol!] ?? keep);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  const alerts: string[] = [];
+  const app = createApp(testConfig({ DRY_RUN: "false", ...opts.env }), {
+    db, trading: fake.trading, marketData: fake.marketData, news: fake.news, llm, now: () => clock.t, sleep: async () => {},
+    alerts: { send: async (title) => void alerts.push(title) },
+    ...(opts.deciderFor ? { deciderFor: opts.deciderFor } : {}),
+  });
+  const handler = createRunHandler(app.deps);
+  let runId = 0;
+  const tick = (slot: Partial<Slot> = {}): Promise<RunOutcome> =>
+    handler({
+      id: ++runId, session: TEST_SESSION,
+      slot: { kind: "tick", scheduledFor: clock.t.toISOString(), canTrade: true, isLastTick: false, ...slot },
+    });
+  const advance = (minutes: number) => {
+    clock.t = new Date(clock.t.getTime() + minutes * 60_000);
+    fake.state.clock.now = clock.t.toISOString();
+  };
+  const types = (run?: number) => eventsOf(db).filter((e) => run === undefined || e.runId === run).map((e) => e.type);
+  const openStops = (symbol: string) => fake.state.orders.filter((o) => o.symbol === symbol && o.type === "stop" && o.status === "accepted");
+  return { db, fake, clock, answers, llm, alerts, app, tick, advance, types, openStops, events: () => eventsOf(db) };
+}
+
+/** True when `wanted` appears in `all` in this order (other items may sit between). */
+const inOrder = (all: string[], wanted: string[]): boolean => {
+  let i = 0;
+  for (const item of all) if (item === wanted[i]) i++;
+  return i === wanted.length;
+};
+
+test("first tick: news → triage → draft with enterNow → sized order → active thesis with a stop", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  const outcome = await s.tick();
+  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active", qty: 50, entryPrice: 100, entryStopPrice: 96, current: { newsIds: [1] } });
+  expect(s.openStops("XYZ").map((o) => [o.qty, o.stopPrice])).toEqual([[50, 96]]);
+  expect(s.llm.calls.map((c) => c.purpose)).toEqual(["triage", "thesis.draft"]);
+  expect(inOrder(s.types(1), ["run.started", "news.ingested", "triage.result", "thesis.created", "order.submitted", "order.filled", "run.finished"])).toBe(true);
+  expect(outcome.status).toBe("ok");
+  expect(outcome.summary).toMatchObject({
+    newsInserted: 1, candidates: 1, reviews: 0, drafts: 1, intents: 1, ordersSubmitted: 2, rejections: 0, llmFailures: 0,
+  });
+});
+
+test("second tick: review says exit → stop cancelled, market sell, thesis closed as thesis_exit", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  await s.tick();
+  const thesis = getOpenThesisBySymbol(s.db, "XYZ")!;
+  s.advance(15);
+  s.fake.state.trades.XYZ = 97;
+  s.answers.reviews.XYZ = { ...keep, action: "exit", reason: "guidance withdrawn" };
+  const outcome = await s.tick();
+  expect(s.llm.calls.slice(2).map((c) => [c.purpose, c.tier])).toEqual([["thesis.review", "strong"]]);
+  expect(getThesis(s.db, thesis.id)).toMatchObject({ status: "closed", closeReason: "thesis_exit", exitPrice: 97, qty: 0 });
+  expect(s.fake.state.positions).toEqual([]);
+  expect(s.openStops("XYZ")).toEqual([]);
+  expect(s.db.select().from(orders).all().map((o) => [o.role, o.status])).toEqual([["entry", "filled"], ["stop", "canceled"], ["exit", "filled"]]);
+  expect(outcome.summary).toMatchObject({ newsInserted: 0, candidates: 0, reviews: 1, intents: 1, ordersSubmitted: 1 });
+});
+
+test("a rejected intent emits risk.rejected with the rule and submits nothing", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  s.answers.drafts.XYZ = draft({ stopPrice: 99.9 });
+  const outcome = await s.tick();
+  const rejected = s.events().filter((e) => e.type === "risk.rejected");
+  expect(rejected.map((e) => [e.symbol, (e.data as { rule: string }).rule])).toEqual([["XYZ", "stop_invalid"]]);
+  expect(s.fake.state.orders).toEqual([]);
+  expect(getOpenThesisBySymbol(s.db, "XYZ")!.status).toBe("watching");
+  expect(outcome).toMatchObject({ status: "ok", summary: { rejections: 1, ordersSubmitted: 0 } });
+});
+
+test("premarket run reviews and drafts but submits no orders", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  s.fake.state.clock.isOpen = false;
+  createThesis(s.db, { symbol: "ABC", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  s.answers.reviews.ABC = { ...keep, action: "enter" };
+  const outcome = await s.tick({ kind: "premarket", canTrade: false });
+  expect(s.llm.calls.map((c) => c.purpose).sort()).toEqual(["thesis.draft", "thesis.review", "triage"]);
+  expect(s.fake.state.orders).toEqual([]);
+  expect(s.events().filter((e) => e.type === "intent.deferred").map((e) => e.symbol).sort()).toEqual(["ABC", "XYZ"]);
+  expect(listTheses(s.db, "watching").map((t) => t.symbol).sort()).toEqual(["ABC", "XYZ"]);
+  expect(outcome.summary).toMatchObject({ intents: 2, ordersSubmitted: 0 });
+});
+
+test("a tick while the market is closed does not trade either", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  s.fake.state.clock.isOpen = false;
+  await s.tick();
+  expect(s.fake.state.orders).toEqual([]);
+  expect(s.types()).toContain("intent.deferred");
+});
+
+test("kill switch off: pipeline runs, order.blocked emitted, no orders", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  setSetting(s.db, "trading_enabled", "false");
+  await s.tick();
+  expect(s.llm.calls.map((c) => c.purpose)).toEqual(["triage", "thesis.draft"]);
+  expect(s.events().filter((e) => e.type === "order.blocked").map((e) => (e.data as { reason: string }).reason)).toEqual(["kill_switch"]);
+  expect(s.fake.state.orders).toEqual([]);
+});
+
+test("dry run blocks orders and stops, even in a run that could not trade anyway", async () => {
+  const s = setup({ env: { DRY_RUN: "true" } });
+  s.fake.state.positions = [{ symbol: "ABC", qty: 3, avgEntryPrice: 90, marketValue: 300, currentPrice: 100, unrealizedPlPct: 11 }];
+  s.fake.state.news = [headline(1, "XYZ")];
+  await s.tick();
+  expect(s.events().filter((e) => e.type === "order.blocked").map((e) => (e.data as { reason: string }).reason)).toEqual(["dry_run"]);
+  s.advance(15);
+  s.fake.state.clock.isOpen = false;
+  await s.tick({ kind: "postclose", canTrade: false });
+  expect(getOpenThesisBySymbol(s.db, "ABC")!.status).toBe("active"); // adopted, but no stop was sent
+  expect(s.fake.state.orders).toEqual([]);
+});
+
+test("sells are processed before buys", async () => {
+  const intents: Intent[] = [];
+  const decider: Decider = { decide: async () => intents };
+  const s = setup({ deciderFor: () => decider });
+  const buyMe = createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  const sellMe = markEntered(s.db, createThesis(s.db, { symbol: "ABC", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t }).id, {
+    price: 100, qty: 10, now: s.clock.t,
+  });
+  s.fake.state.positions = [{ symbol: "ABC", qty: 10, avgEntryPrice: 100, marketValue: 1000, currentPrice: 100, unrealizedPlPct: 0 }];
+  intents.push(
+    { thesisId: buyMe.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null },
+    { thesisId: sellMe.id, symbol: "ABC", action: "exit", trimFraction: null, reason: "done", source: "review", closeReason: "thesis_exit" }
+  );
+  await s.tick();
+  const traded = s.fake.state.orders.filter((o) => o.type !== "stop").map((o) => [o.side, o.symbol]);
+  expect(traded).toEqual([["sell", "ABC"], ["buy", "XYZ"]]);
+});
+
+test("buys run in order of confidence and share one cash budget", async () => {
+  const intents: Intent[] = [];
+  const s = setup({ deciderFor: () => ({ decide: async () => intents }) });
+  s.fake.state.account.cash = 6000;
+  const low = createThesis(s.db, { symbol: "XYZ", fields: { ...TEST_FIELDS, confidence: 0.65 }, runId: 0, catalystPrice: 100, now: s.clock.t });
+  const high = createThesis(s.db, { symbol: "ABC", fields: { ...TEST_FIELDS, confidence: 0.9 }, runId: 0, catalystPrice: 100, now: s.clock.t });
+  for (const t of [low, high]) intents.push({ thesisId: t.id, symbol: t.symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
+  await s.tick();
+  const buys = s.fake.state.orders.filter((o) => o.side === "buy").map((o) => [o.symbol, o.qty]);
+  expect(buys).toEqual([["ABC", 50], ["XYZ", 9]]);
+});
+
+test("entries approved earlier in the run count toward the position limit", async () => {
+  const intents: Intent[] = [];
+  const s = setup({ env: { RISK_MAX_OPEN_POSITIONS: "1" }, deciderFor: () => ({ decide: async () => intents }) });
+  for (const symbol of ["XYZ", "ABC"]) {
+    const t = createThesis(s.db, { symbol, fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+    intents.push({ thesisId: t.id, symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
+  }
+  await s.tick();
+  expect(s.fake.state.orders.filter((o) => o.side === "buy").length).toBe(1);
+  expect(s.events().filter((e) => e.type === "risk.rejected").map((e) => (e.data as { rule: string }).rule)).toEqual(["max_open_positions"]);
+});
+
+test("an intent for a thesis that no longer exists is dropped", async () => {
+  const s = setup({
+    deciderFor: () => ({
+      decide: async () => [{ thesisId: 999, symbol: "EVIL", action: "enter", trimFraction: null, reason: "x", source: "review", closeReason: null }],
+    }),
+  });
+  const outcome = await s.tick();
+  expect(s.fake.state.orders).toEqual([]);
+  expect(s.types()).toContain("intent.dropped");
+  expect(outcome.status).toBe("ok");
+});
+
+test("wrap-up writes an equity snapshot and sets the benchmark once", async () => {
+  const s = setup();
+  await s.tick();
+  expect(s.db.select().from(equitySnapshots).all()).toMatchObject([
+    { runId: 1, ts: "2026-12-08T15:00:05.000Z", equity: 100_000, cash: 100_000, invested: 0, spyPrice: 606 },
+  ]);
+  expect(getSetting(s.db, "benchmark_start")).toBe("2026-12-08T15:00:05.000Z");
+  expect(getSetting(s.db, "benchmark_spy_price")).toBe("606");
+  expect(getSetting(s.db, "benchmark_equity")).toBe("100000");
+  s.advance(15);
+  s.fake.state.trades.SPY = 612;
+  await s.tick();
+  expect(s.db.select().from(equitySnapshots).all().map((r) => r.spyPrice)).toEqual([606, 612]);
+  expect(getSetting(s.db, "benchmark_spy_price")).toBe("606");
+});
+
+test("Alpaca failing in preflight fails the run and leaves no orders", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  s.fake.state.failNext.getAccount = new AlpacaError(500, "GET /v2/account → 500: boom");
+  await expect(s.tick()).rejects.toThrow("boom");
+  expect(s.fake.state.orders).toEqual([]);
+  expect(s.llm.calls).toEqual([]);
+});
+
+test("through the runner: a failed run alerts once, and the next successful run sends Recovered with no duplicate orders", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  // The broker goes down right after the entry and its stop are placed: the wrap-up's account call fails.
+  const realGetAccount = s.app.deps.trading.getAccount;
+  let accountCalls = 0;
+  s.app.deps.trading.getAccount = async () => {
+    if (++accountCalls === 2) throw new AlpacaError(503, "GET /v2/account → 503: unavailable");
+    return realGetAccount();
+  };
+  await s.app.runner.poll();
+  const rows = () => s.db.select().from(runs).orderBy(runs.id).all();
+  expect(rows().map((r) => [r.status, r.error])).toEqual([["failed", "GET /v2/account → 503: unavailable"]]);
+  expect(s.alerts.filter((a) => a === "Run failed").length).toBe(1);
+  expect(s.fake.state.orders.map((o) => o.type)).toEqual(["limit", "stop"]);
+
+  s.advance(15);
+  await s.app.runner.poll();
+  expect(rows().map((r) => r.status)).toEqual(["failed", "ok"]);
+  expect(s.alerts.filter((a) => a === "Recovered").length).toBe(1);
+  expect(s.alerts.filter((a) => a === "Run failed").length).toBe(1);
+  expect(s.fake.state.orders.map((o) => [o.type, o.status])).toEqual([["limit", "filled"], ["stop", "accepted"]]);
+  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active", qty: 50 });
+});
+
+test("an llm failure in one review yields status ok with llmFailures 1", async () => {
+  const s = setup();
+  createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  createThesis(s.db, { symbol: "ABC", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  s.answers.reviews.XYZ = new LlmError("timeout", "model timed out");
+  const outcome = await s.tick();
+  expect(outcome).toMatchObject({ status: "ok", summary: { reviews: 1, llmFailures: 1 } });
+});
+
+test("a broker refusing an order makes the run partial", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  s.fake.state.failNext.submitOrder = new AlpacaError(403, "insufficient buying power");
+  const outcome = await s.tick();
+  expect(outcome.status).toBe("partial");
+  expect(getOpenThesisBySymbol(s.db, "XYZ")!.status).toBe("watching");
+});
+
+test("a stopped-out symbol cannot be re-entered the same day", async () => {
+  const intents: Intent[] = [];
+  const s = setup({ deciderFor: () => ({ decide: async () => intents }) });
+  const old = markEntered(s.db, createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t }).id, {
+    price: 100, qty: 10, now: s.clock.t,
+  });
+  const { closeThesis } = await import("../thesis/store");
+  closeThesis(s.db, old.id, "stop", { exitPrice: 96, now: new Date("2026-12-08T14:40:00.000Z") });
+  const again = createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  intents.push({ thesisId: again.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
+  await s.tick();
+  expect(s.events().filter((e) => e.type === "risk.rejected").map((e) => (e.data as { rule: string }).rule)).toEqual(["cooldown"]);
+});
+
+test("the daily loss limit alerts once a day", async () => {
+  const s = setup();
+  s.fake.state.account.equity = 97_500;
+  await s.tick();
+  s.advance(15);
+  await s.tick();
+  expect(s.alerts.filter((a) => a === "Daily loss limit hit").length).toBe(1);
+});
+
+test("a postclose run skips discovery", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  s.fake.state.clock.isOpen = false;
+  const outcome = await s.tick({ kind: "postclose", canTrade: false });
+  expect(s.llm.calls).toEqual([]);
+  expect(outcome.summary).toMatchObject({ newsInserted: 1, candidates: 0 });
+});
