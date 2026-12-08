@@ -5,11 +5,16 @@
 node_modules
 dashboard/node_modules
 dashboard/dist
+dashboard/tsconfig.tsbuildinfo
 data
 *.db
+*.db-shm
+*.db-wal
 *.log
 .DS_Store
-README.md
 .cursor
+.claude
+.superpowers
+docs
 *.md
 !README.md

@@ -4,9 +4,10 @@
       {
         "type": "startup",
         "name": "web-check",
-        "path": "/",
-        "attempts": 3,
-        "wait": 5
+        "path": "/healthz",
+        "attempts": 5,
+        "wait": 5,
+        "timeout": 5
       }
     ]
   }

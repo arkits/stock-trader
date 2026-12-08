@@ -1,219 +1,130 @@
 # Stock Trader
 
-AI-powered stock trading bot that runs on an interval: it fetches your Alpaca account and market data, asks OpenRouter for buy/sell/hold decisions, and can place orders via the Alpaca Trading API. Includes a web dashboard (tRPC + React + shadcn/ui) to view account, positions, runs, and trigger a run manually.
+An autonomous, news-driven trading bot for an **Alpaca paper account**. Every 15 minutes during market hours it reads the latest headlines, finds stocks whose news matters, writes a thesis for the best ideas, reviews every thesis it already holds, and trades through a risk engine that the model cannot override. Everything it does is logged and can be traced in the dashboard.
 
-**Stack:** Bun, Alpaca Trading API, Alpaca Market Data API, OpenRouter (structured output), SQLite (run history), Hono + tRPC, React + Vite + shadcn/ui.
+- **Design:** [docs/superpowers/specs/2026-12-07-news-driven-trading-bot-design.md](docs/superpowers/specs/2026-12-07-news-driven-trading-bot-design.md)
+- **Later idea (an agent with tools in place of the fixed pipeline):** [docs/agent-with-tools.md](docs/agent-with-tools.md)
 
----
+**Stack:** Bun, Hono + tRPC, React + Vite + shadcn/ui, SQLite (Drizzle), Alpaca trading/market-data/news APIs, Claude Agent SDK or OpenRouter.
 
-## Prerequisites
+## How it works
 
-- [Bun](https://bun.sh) >= 1.0.0
+One process runs a scheduler and a web server. The scheduler starts a **run** at fixed times on each trading day:
 
----
+| Run | When (Eastern) | Can trade |
+|---|---|---|
+| `premarket` | 09:00 | no |
+| `tick` | every 15 min, 09:45–15:45 | yes |
+| `postclose` | 16:10 | no |
+| `manual` | "Run now" in the dashboard | only while the market is open |
 
-## Environment variables
+Each run is the same fixed pipeline:
 
-Copy `.env.example` to `.env` and set the values below.
+1. **Preflight.** Account, market clock, kill switch, daily loss limit.
+2. **Reconcile.** Bring the database in line with the broker: fills, cancelled orders, positions closed elsewhere, positions to adopt. Make sure every held position has a stop order at the broker.
+3. **News.** Ingest new Alpaca headlines.
+4. **Signals.** Price, volume, trend and market context for each stock in play. Computed in code.
+5. **Discovery.** Screen stocks with fresh news, drop the illiquid and the cheap, rank by how unusual the news flow and the price reaction are, and ask the cheap model to triage the top 15.
+6. **Decide.** The model reviews every open thesis (keep, revise or retire; enter, add, trim or exit) and drafts a thesis for up to three new candidates. It returns structured proposals only.
+7. **Risk.** Code sizes each order and checks it against the limits below. A rejected proposal is logged with the rule that stopped it.
+8. **Execute.** Sells first, then buys. Entries are limit orders; each position gets a separate stop order at the broker.
+9. **Wrap-up.** Equity snapshot against SPY. After the close: a post-mortem and lesson for each thesis that ended, and a daily summary alert.
 
-### Required
+### Thesis memory
 
-| Variable | Description |
-|----------|-------------|
-| `APCA_API_KEY_ID` | Alpaca API key ID (from [Alpaca](https://alpaca.markets) dashboard) |
-| `APCA_API_SECRET_KEY` | Alpaca API secret key |
-| `OPENROUTER_API_KEY` | OpenRouter API key (from [OpenRouter](https://openrouter.ai)) |
+The bot keeps one **thesis** per stock: the catalyst, why the stock should rise, the horizon (intraday to months), the most it will pay, a target, a stop, and what would prove it wrong. A thesis is reviewed on every run. Revisions are stored as new versions, never edited in place. When a thesis closes, the model writes a post-mortem; its lesson is shown to future drafts and reviews.
 
-### Optional
+### What the model cannot do
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `APCA_API_BASE_URL` | `https://paper-api.alpaca.markets` | Alpaca base URL. Use `https://api.alpaca.markets` for live. |
-| `OPENROUTER_MODEL` | `openai/gpt-4o` | Model for AI decisions (must support structured output). |
-| `TRADING_INTERVAL_MINUTES` | `60` | Minutes between bot cycles. |
-| `DRY_RUN` | `true` | `true` = suggest only, no orders; `false` = place orders. |
-| `SYMBOLS` | `AAPL,GOOGL,MSFT` | Comma-separated symbols to analyze and trade (allowlist). |
-| `MAX_ORDER_NOTIONAL` | — | Max dollar amount per order (e.g. `1000`). |
-| `DATA_DIR` | `data` | Directory for SQLite run history file. |
-| `PORT` | `4108` | HTTP server port. |
-| `RESEARCH_MODE` | `false` | Enable research mode scoring, ranking, and research context. |
-| `RESEARCH_SYMBOLS_CAP` | `10` | Max number of research symbols from movers/actives. |
-| `MARKET_CONDITION_SYMBOLS` | `SPY,QQQ` | Symbols used to gauge market regime. |
-| `RISK_MODE` | `balanced` | Research presets: `conservative`, `balanced`, `aggressive`. |
-| `RESEARCH_CONFIDENCE_FLOOR` | varies | Skip trades below this confidence. |
-| `RESEARCH_RECENCY_HALF_LIFE_DAYS` | varies | Half-life for news/earnings decay. |
-| `RESEARCH_WEIGHTS` | varies | Override weights, e.g. `fundamentals=0.3,technicals=0.25,macro=0.15,sentiment=0.1,quality=0.1,valuation=0.1`. |
-| `RESEARCH_MAX_CORRELATION` | varies | Max correlation to portfolio before excluding. |
-| `RESEARCH_SECTOR_CAP` | varies | Max sector exposure before excluding. |
-| `RESEARCH_INDUSTRY_CAP` | varies | Max industry exposure before excluding. |
-| `RESEARCH_MIN_MARKET_CAP` | varies | Minimum market cap filter. |
-| `RESEARCH_MIN_DOLLAR_VOLUME` | varies | Minimum average dollar volume filter. |
-| `RESEARCH_MAX_DRAWDOWN` | varies | Max drawdown threshold before excluding. |
-| `RESEARCH_EXCLUDE_SECTORS` | — | Comma-separated sector exclusions. |
-| `RESEARCH_EXCLUDE_INDUSTRIES` | — | Comma-separated industry exclusions. |
-| `RESEARCH_EXCLUDE_SYMBOLS` | — | Comma-separated symbol exclusions. |
-| `RESEARCH_DATA_DIR` | `data/research` | Directory for JSON research inputs. |
+The model proposes; code decides. Regardless of what the model answers:
 
----
+- Long only, whole shares, paper account only (any other Alpaca URL is refused at start-up).
+- Position size comes from the risk limits, never from the model.
+- A stop must be 1–10% below the entry, and on a held position it can be raised but never lowered below the stop it was entered with.
+- Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested, 4 entries per day, no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out.
+- A symbol the model was not given is ignored and logged.
 
 ## Setup
 
+Requires [Bun](https://bun.sh) 1.x.
+
 ```bash
 bun install
-cp .env.example .env
-# Edit .env with your Alpaca and OpenRouter keys
+cp .env.example .env    # then fill it in
+bun run build           # builds the dashboard and typechecks
+bun run start           # http://localhost:4108
 ```
 
----
+### Environment
 
-## Build
+`.env.example` lists every variable with its default. The ones you must set:
+
+| Variable | What it is |
+|---|---|
+| `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` | Alpaca **paper** keys |
+| `CLAUDE_CODE_OAUTH_TOKEN` | For the default `claude-sdk` provider. Create it with `claude setup-token`; calls then run on your Claude subscription. Do not set `ANTHROPIC_API_KEY`: the bot refuses to start with it, because it would bill an API account instead. |
+| `DRY_RUN` | `true` (default) runs and logs the whole pipeline but sends no orders. `false` sends orders to the paper account. |
+
+To use OpenRouter instead, set `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_CHEAP` and `OPENROUTER_MODEL_STRONG`. `LLM_FALLBACK_PROVIDER` names a second provider to try when a call to the first fails.
+
+Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, and the `RISK_*` limits.
+
+## Development
 
 ```bash
-bun run build
+bun test                # unit and pipeline tests; none of them touches the network
+bun run typecheck
+bun run dev             # server with reload
+bun run dev:dashboard   # Vite dev server on :5173, proxying /trpc to the server
 ```
 
-Builds the dashboard and typechecks the server.
+Scripts:
 
----
-
-## Run
-
-**Production (server + dashboard served from same process):**
-
-```bash
-bun run start
-```
-
-- Server: http://localhost:4108  
-- Dashboard: http://localhost:4108  
-- tRPC: http://localhost:4108/trpc  
-
-**Development:**
-
-- Terminal 1: `bun run dev:server` (server on port 4108)  
-- Terminal 2: `cd dashboard && bun run dev` (Vite on port 5173, proxies `/trpc` to server)
-
----
+| Script | What it does |
+|---|---|
+| `bun run scripts/tick.ts` | One real run against the paper account with orders forced off. Prints the run summary and event counts. |
+| `bun run scripts/llm-smoke.ts` | One cheap model call through the configured provider. Proves the credentials work. |
+| `bun run scripts/seed-demo.ts <db path>` | Fills a fresh database with demo data for working on the dashboard. Start the server against it with `DATA_DIR=<its folder> DRY_RUN=true`. |
 
 ## Dashboard
 
-- **Overview** — Account (equity, buying power, cash), positions, open orders.  
-- **Runs** — Last run (reasoning, actions, orders), run history, “Run now” button.  
-- **Config** — Read-only bot config (interval, dry run, symbols).
+- **Overview.** The bot's return against holding SPY since its first run, positions with their theses, and the kill switch.
+- **Theses.** Watching, active and closed. Each thesis shows its versions, every review with a link to the model call behind it, the news it cites, its orders and its post-mortem.
+- **Runs.** Every run with its event timeline. Any model call opens with its full prompts and raw answer.
+- **Log.** The audit log, filterable by type, level, symbol and period, plus model usage and cost.
+- **Settings.** The running configuration (no secrets), database size, the kill switch and "Run now".
 
----
+The **kill switch** stops all orders, including stops, while runs keep going and keep logging. Positions already held keep the stop orders they have at the broker.
 
-## Safety
+## Logging
 
-- Default is **paper trading** (`APCA_API_BASE_URL` paper) and **dry run** (`DRY_RUN=true`). No real orders until you set live URL and `DRY_RUN=false`.  
-- Only symbols in `SYMBOLS` are traded.  
-- Use `MAX_ORDER_NOTIONAL` to cap order size if desired.
+Every action is an **event** row (`events` table) and a JSON line on stdout. Every model call is stored in full (`llm_calls`): both prompts, the raw answer, tokens, cost and latency. Events, model calls, news, thesis versions, reviews, lessons and equity snapshots are append-only. The database is one SQLite file, `DATA_DIR/trader.db`.
 
----
+## Deploying to Dokku
 
-## Research Data Inputs
+The app runs as one container and needs a persistent directory for the database.
 
-Research mode reads JSON inputs from `RESEARCH_DATA_DIR` (default `data/research`). Each file is optional; missing files simply reduce data quality.
+```bash
+# once, on the server
+sudo mkdir -p /var/lib/dokku/data/storage/stock-trader
+dokku storage:mount stock-trader /var/lib/dokku/data/storage/stock-trader:/app/data
+dokku ps:scale stock-trader web=1
 
-Files:
-- `fundamentals.json`
-- `technicals.json`
-- `macro.json`
-- `news.json`
-- `earnings.json`
-- `insider.json`
-- `institutional.json`
-- `liquidity.json`
-- `risk.json`
-- `sources.json`
+# from this repo
+./deploy-env-to-dokku.sh --no-restart      # pushes .env to the app's config
+git push dokku <branch>:main
+```
 
-Each file should be a JSON object keyed by symbol (except `macro.json`, which is a single object). The bot uses this data to build scorecards, apply filters, and power paper-trade feedback loops.
+`deploy-env-to-dokku.sh` sends the variables over ssh straight into `dokku config:set`; nothing is written to a file on the server. Keep `DRY_RUN=true` for the first day.
 
-`sources.json` should map each symbol to an array of source IDs or URLs used for tool-first evidence in the LLM scorecard.
+After a deploy:
 
----
+```bash
+curl https://<app-url>/healthz                              # {"ok":true}
+dokku run stock-trader bun run scripts/llm-smoke.ts         # "ok": true
+dokku logs stock-trader -t                                  # the event stream
+```
 
-## Scripts
+Then watch the Runs page: the next scheduled slot should produce a run with status `ok` and stored model calls. Set `DRY_RUN=false` only after a clean dry-run day.
 
-| Script | Description |
-|--------|-------------|
-| `bun run start` | Run server (and serve dashboard in prod). |
-| `bun run dev:server` | Run server with watch. |
-| `bun run build` | Build dashboard + typecheck server. |
-| `bun run typecheck` | TypeScript check (server). |
-| `bun run lint` | Lint server + dashboard. |
-
----
-
-## GitHub repo and deploy with Dokku
-
-### GitHub
-
-1. Create a new repository on [GitHub](https://github.com/new) (e.g. `stock-trader`).
-2. From this project directory:
-
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
-   git remote add origin https://github.com/YOUR_USERNAME/stock-trader.git
-   git push -u origin main
-   ```
-
-   (Use your GitHub username and repo name; use SSH if you prefer: `git@github.com:YOUR_USERNAME/stock-trader.git`.)
-
-### Files used for Dokku
-
-| File | Purpose |
-|------|---------|
-| `Dockerfile` | Builds with Bun, installs deps, builds dashboard, runs server. Listens on `PORT`. |
-| `.dockerignore` | Excludes `.env`, `node_modules`, `data/`, etc. from the image. |
-| `app.json` | Dokku healthchecks: after deploy, `GET /` must return 200 (startup check). |
-
-### Deploy with Dokku
-
-1. On your Dokku server, create the app (if it doesn’t exist):
-
-   ```bash
-   dokku apps:create stock-trader
-   ```
-
-2. On your machine, add the Dokku Git remote and push (Dokku will build from the `Dockerfile`):
-
-   ```bash
-   git remote add dokku dokku@YOUR_SERVER:stock-trader
-   git push dokku main
-   ```
-
-   Replace `YOUR_SERVER` with your Dokku hostname or IP.
-
-3. Set required env vars on Dokku (run on the Dokku server or via `dokku config:set` from your machine if you have Dokku CLI + SSH access):
-
-   ```bash
-   dokku config:set stock-trader \
-     APCA_API_KEY_ID=your_alpaca_key_id \
-     APCA_API_SECRET_KEY=your_alpaca_secret \
-     OPENROUTER_API_KEY=your_openrouter_key
-   ```
-
-4. Optional env vars:
-
-   ```bash
-   dokku config:set stock-trader \
-     APCA_API_BASE_URL=https://paper-api.alpaca.markets \
-     OPENROUTER_MODEL=openai/gpt-4o \
-     TRADING_INTERVAL_MINUTES=60 \
-     DRY_RUN=true \
-     SYMBOLS=AAPL,GOOGL,MSFT
-   ```
-
-5. The app listens on `PORT` (set by Dokku from the Dockerfile `EXPOSE 4108`). Open the app URL to use the dashboard.
-
-**Accessing the app:** Dokku’s proxy (nginx) listens on the exposed port, not Docker’s `-p`. Use the app’s **vhost** with that port:
-
-- On the server, run `dokku urls stock-trader` to see the URL (e.g. `http://stock-trader.agnee:4108`).
-- Use that full URL in the browser (e.g. `http://stock-trader.agnee:4108`), not `http://agnee:4108` unless the app’s domain is set to the bare hostname.
-- If `agnee:4108` is refused: (1) Try `http://stock-trader.agnee:4108`. (2) Ensure port 4108 is open: `sudo ufw allow 4108 && sudo ufw reload` (if using UFW). (3) Check mapping: `dokku ports:list stock-trader` (should show `http 4108 4108`). To force it: `dokku ports:set stock-trader http:4108:4108`.
-
-The `app.json` healthchecks tell Dokku to wait 5 seconds after deploy, then `GET /`; the app is considered up when that returns 200.
+Keep the app on a private network such as Tailscale. Set `DASHBOARD_PASSWORD` if anything else can reach it.
