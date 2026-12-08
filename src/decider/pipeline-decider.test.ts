@@ -6,7 +6,7 @@ import { createFakeLlm } from "../llm/fake";
 import { LlmError, type LlmRequest } from "../llm/types";
 import { createEventLog } from "../log/events";
 import type { SignalSnapshot } from "../pipeline/signals";
-import { NO_MARKET, TEST_FIELDS, TEST_SESSION, eventsOf, testSnapshot } from "../testing";
+import { NO_MARKET, TEST_FIELDS, TEST_PORTFOLIO, TEST_SESSION, eventsOf, testSnapshot } from "../testing";
 import { createThesis, getOpenThesisBySymbol, getThesis, insertLesson, listOpenTheses, markEntered, recordReview } from "../thesis/store";
 import type { Thesis } from "../thesis/types";
 import { createPipelineDecider } from "./pipeline-decider";
@@ -64,7 +64,7 @@ function setup() {
     const ctx: RunContext = {
       runId: 2, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick: false }, now, session: TEST_SESSION,
       account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions, openTheses: listOpenTheses(db),
-      candidates, snapshots, market: { ...NO_MARKET, spyDayPct: 0.3 }, tradingDaysSince: () => 1, companyOf: (s) => `${s} Inc.`,
+      candidates, snapshots, market: { ...NO_MARKET, spyDayPct: 0.3 }, tradingDaysSince: () => 1, companyOf: (s) => `${s} Inc.`, portfolio: TEST_PORTFOLIO,
     };
     return decider.decide(ctx);
   };
@@ -293,7 +293,7 @@ test("reviews run with bounded concurrency", async () => {
   await decider.decide({
     runId: 2, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick: false }, now, session: TEST_SESSION,
     account: { equity: 1, lastEquity: 1, cash: 1, tradingBlocked: false }, positions: [], openTheses: listOpenTheses(db), candidates: [],
-    snapshots: {}, market: NO_MARKET, tradingDaysSince: () => 0, companyOf: () => null,
+    snapshots: {}, market: NO_MARKET, tradingDaysSince: () => 0, companyOf: () => null, portfolio: TEST_PORTFOLIO,
   });
   expect(llm.calls.length).toBe(7);
   expect(peak).toBe(3);

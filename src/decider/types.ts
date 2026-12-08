@@ -31,6 +31,20 @@ export type RunContext = {
   tradingDaysSince: (iso: string) => number;
   /** The listed company name of a symbol, or null. The prompts show it so news about a different company is ignored. */
   companyOf: (symbol: string) => string | null;
+  /** How much of the account is at work, shown to the model so it knows how much idle cash there is to deploy. */
+  portfolio: Portfolio;
+};
+
+export type Portfolio = {
+  equity: number;
+  cash: number;
+  investedPct: number;
+  targetInvestedPct: number;
+  openPositions: number;
+  maxOpenPositions: number;
+  maxPositionPct: number;
+  maxAdds: number;
+  minConfidence: number;
 };
 
 /**

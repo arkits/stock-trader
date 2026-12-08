@@ -17,6 +17,8 @@ export type FakeState = {
   quotes: Record<string, Quote>;
   news: NewsItem[];
   /** How buys and market sells fill. Stop and limit-sell orders always rest. */
+  /** What getMarketMovers returns. */
+  movers: string[];
   fillMode: "full" | "none" | { partial: number };
   /** Real paper accounts may sell short. Off by default, so a sell of shares that are not held is refused. */
   allowShort: boolean;
@@ -56,6 +58,7 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
     trades: {},
     quotes: {},
     news: [],
+    movers: [],
     fillMode: "full",
     allowShort: false,
     rejectOpposite: true,
@@ -219,6 +222,9 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
     },
     async getLatestQuotes(symbols) {
       return pick(state.quotes, symbols);
+    },
+    async getMarketMovers(top) {
+      return state.movers.slice(0, top);
     },
   };
 

@@ -24,8 +24,8 @@ Each run is the same fixed pipeline:
 2. **Reconcile.** Bring the database in line with the broker: fills, cancelled orders, positions closed elsewhere, positions to adopt. Make sure every held position has a stop order at the broker.
 3. **News.** Ingest new Alpaca headlines.
 4. **Signals.** Price, volume, trend and market context for each stock in play. Computed in code.
-5. **Discovery.** Screen stocks with fresh news, drop the illiquid and the cheap, rank by how unusual the news flow and the price reaction are, and ask the cheap model to triage the top 15.
-6. **Decide.** The model reviews every open thesis (keep, revise or retire; enter, add, trim or exit) and drafts a thesis for up to three new candidates. It returns structured proposals only.
+5. **Discovery.** Screen stocks with fresh news plus today's top gainers and most-traded stocks (`DISCOVERY_SCAN_MARKET`, on by default), drop the illiquid and the cheap, rank by how unusual the news flow and the price reaction are, and ask the cheap model to pick from the top 15: a fresh bullish catalyst or strong momentum.
+6. **Decide.** The model reviews every open thesis (keep, revise or retire; enter, add, trim or exit) and drafts a thesis for up to four new candidates. It sees how much cash is idle and is told to keep the account invested: enter good setups and add to positions that are working. It returns structured proposals only.
 7. **Risk.** Code sizes each order and checks it against the limits below. A rejected proposal is logged with the rule that stopped it.
 8. **Execute.** Sells first, then buys. Entries are limit orders; each position gets a separate stop order at the broker.
 9. **Wrap-up.** Equity snapshot against SPY. After the close: a post-mortem and lesson for each thesis that ended, and a daily summary alert.
@@ -41,7 +41,7 @@ The model proposes; code decides. Regardless of what the model answers:
 - Long only, whole shares, paper account only (any other Alpaca URL is refused at start-up).
 - Position size comes from the risk limits, never from the model.
 - A stop must be 1–10% below the entry, and on a held position it can be raised but never lowered below the stop it was entered with.
-- Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested, 4 entries per day, no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out.
+- Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested, 4 entries per day, 1 add per thesis (`RISK_MAX_ADDS`), no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out.
 - A symbol the model was not given is ignored and logged.
 
 ## Setup

@@ -52,7 +52,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     const prompt = reviewPrompt({
       now: ctx.now, slot: ctx.slot, thesis, company: ctx.companyOf(symbol), tradingDaysOpen: ctx.tradingDaysSince(thesis.createdAt), reviews, news,
       counts: headlineCounts(db, symbol, ctx.now), snapshot, position: ctx.positions.find((p) => p.symbol === symbol) ?? null,
-      market: ctx.market, lessons: lessonsFor(db, symbol),
+      market: ctx.market, portfolio: ctx.portfolio, lessons: lessonsFor(db, symbol),
     });
 
     let result: Awaited<ReturnType<typeof llm.generate<Review>>>;
@@ -134,7 +134,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     const { symbol } = candidate;
     const prompt = draftPrompt({
       now: ctx.now, slot: ctx.slot, symbol, company: candidate.company, news: candidate.news, counts: headlineCounts(db, symbol, ctx.now),
-      snapshot: candidate.snapshot, market: ctx.market, lessons: lessonsFor(db, symbol),
+      snapshot: candidate.snapshot, market: ctx.market, portfolio: ctx.portfolio, lessons: lessonsFor(db, symbol),
     });
     let result;
     try {

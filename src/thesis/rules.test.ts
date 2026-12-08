@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Intent, RunContext } from "../decider/types";
 import { openDb } from "../db";
 import { createEventLog } from "../log/events";
-import { NO_MARKET, TEST_FIELDS, TEST_SESSION, eventsOf, testSnapshot } from "../testing";
+import { NO_MARKET, TEST_FIELDS, TEST_PORTFOLIO, TEST_SESSION, eventsOf, testSnapshot } from "../testing";
 import { mergeIntents, ruleIntents } from "./rules";
 import { createThesis, getThesis, listOpenTheses, markEntered } from "./store";
 
@@ -14,7 +14,7 @@ function setup(isLastTick: boolean, daysOpen = 0) {
   const ctx = (): RunContext => ({
     runId: 1, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick }, now, session: TEST_SESSION,
     account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions: [],
-    openTheses: listOpenTheses(db), candidates: [], snapshots: {}, market: NO_MARKET, tradingDaysSince: () => daysOpen, companyOf: () => null,
+    openTheses: listOpenTheses(db), candidates: [], snapshots: {}, market: NO_MARKET, tradingDaysSince: () => daysOpen, companyOf: () => null, portfolio: TEST_PORTFOLIO,
   });
   const add = (symbol: string, horizon: "intraday" | "days", active: boolean) => {
     const t = createThesis(db, { symbol, fields: { ...TEST_FIELDS, horizon }, runId: 1, catalystPrice: 100, now });

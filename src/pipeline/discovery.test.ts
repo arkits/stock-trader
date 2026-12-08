@@ -15,9 +15,9 @@ const headline = (symbol: string, minutesAgo = 10): NewsItem => ({
   id: nextId++, createdAt: new Date(now.getTime() - minutesAgo * 60_000).toISOString(), headline: `${symbol} news`,
   summary: "summary", source: "benzinga", url: "https://x", symbols: [symbol],
 });
-type TriageItem = { symbol: string; sameCompany: boolean; material: boolean; direction: "bullish" | "bearish" | "unclear"; novelty: "new" | "rehash"; reason: string };
+type TriageItem = { symbol: string; sameCompany: boolean; pick: boolean; material: boolean; direction: "bullish" | "bearish" | "unclear"; novelty: "new" | "rehash"; reason: string };
 const good = (symbol: string, over: Partial<TriageItem> = {}): TriageItem => ({
-  symbol, sameCompany: true, material: true, direction: "bullish", novelty: "new", reason: "real catalyst", ...over,
+  symbol, sameCompany: true, pick: true, material: true, direction: "bullish", novelty: "new", reason: "real catalyst", ...over,
 });
 
 function setup(opts: { triage?: (sent: string[]) => TriageItem[]; env?: Record<string, string> } = {}) {
@@ -33,15 +33,16 @@ function setup(opts: { triage?: (sent: string[]) => TriageItem[]; env?: Record<s
     db, llm, log: createEventLog(db, 1, { now: () => now }), marketData: fake.marketData, config: testConfig(opts.env), now: () => now,
   };
   const companyOf = (symbol: string) => `${symbol} Inc.`;
-  const run = (newItems: NewsItem[]) => discover(deps, { runId: 1, newItems, session: TEST_SESSION, market: NO_MARKET, companyOf });
+  const tradable = new Set<string>();
+  const run = (newItems: NewsItem[]) => discover(deps, { runId: 1, newItems, session: TEST_SESSION, market: NO_MARKET, companyOf, tradable });
   const sent = () => sentSymbols(llm.calls[0]!.user);
   const watch = (symbol: string) => createThesis(db, { symbol, fields: TEST_FIELDS, runId: 1, catalystPrice: 100, now });
-  return { db, fake, llm, liquid, run, sent, watch };
+  return { db, fake, llm, liquid, run, sent, watch, tradable };
 }
 
-test("skips at 12 watching theses", async () => {
+test("skips at 15 watching theses", async () => {
   const s = setup();
-  for (let i = 0; i < 12; i++) s.watch(`W${String.fromCharCode(65 + i)}`);
+  for (let i = 0; i < 15; i++) s.watch(`W${String.fromCharCode(65 + i)}`);
   s.liquid("GOOD");
   expect(await s.run([headline("GOOD")])).toEqual([]);
   expect(s.llm.calls.length).toBe(0);
@@ -50,7 +51,7 @@ test("skips at 12 watching theses", async () => {
 
 test("with one watching slot left, at most one candidate is returned", async () => {
   const s = setup();
-  for (let i = 0; i < 11; i++) s.watch(`W${String.fromCharCode(65 + i)}`);
+  for (let i = 0; i < 14; i++) s.watch(`W${String.fromCharCode(65 + i)}`);
   for (const sym of ["AAA", "BBB"]) s.liquid(sym);
   expect((await s.run([headline("AAA"), headline("BBB")])).map((c) => c.symbol)).toEqual(["AAA"]);
 });
@@ -95,11 +96,11 @@ test("sends at most 15 symbols to triage in one cheap call, busiest symbols firs
   expect(s.sent().slice(0, 3)).toEqual(["SA", "ST", "SS"]);
 });
 
-test("returns at most 3 material bullish new symbols, in the model's order, with their news and snapshot", async () => {
+test("returns the bullish picks about the right company, in the model's order, with their news and snapshot", async () => {
   const symbols = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG"];
   const s = setup({
     triage: () => [
-      good("GGG", { direction: "bearish" }), good("FFF"), good("EEE", { novelty: "rehash" }), good("DDD", { material: false }),
+      good("GGG", { direction: "bearish" }), good("FFF"), good("EEE", { pick: false }), good("DDD", { sameCompany: false }),
       good("CCC"), good("BBB", { direction: "unclear" }), good("AAA"), good("FFF"),
     ],
   });
@@ -124,6 +125,29 @@ test("a headline the model says is about a different company is never selected, 
   const sent = JSON.parse(s.llm.calls[0]!.user).candidates as Array<{ symbol: string; company: string }>;
   expect(sent.find((c) => c.symbol === "CON")!.company).toBe("CON Inc.");
   expect(s.llm.calls[0]!.system).toMatch(/sameCompany/);
+});
+
+test("the market scan adds tradable movers without news; they are filtered and sent like the rest", async () => {
+  const s = setup();
+  s.fake.state.movers = ["MOVER", "PENNYW", "NOTLISTED", "NEWSY"];
+  for (const sym of ["MOVER", "NEWSY"]) s.liquid(sym);
+  s.liquid("PENNYW", 0.5, 100_000_000);
+  s.tradable.add("MOVER").add("PENNYW").add("NEWSY");
+  const result = await s.run([headline("NEWSY")]);
+  expect(s.sent().sort()).toEqual(["MOVER", "NEWSY"]);
+  const sent = JSON.parse(s.llm.calls[0]!.user).candidates as Array<{ symbol: string; source: string; headlines: unknown[] }>;
+  expect(sent.find((c) => c.symbol === "MOVER")).toMatchObject({ source: "scan", headlines: [] });
+  expect(sent.find((c) => c.symbol === "NEWSY")).toMatchObject({ source: "news" });
+  expect(result.map((c) => c.symbol).sort()).toEqual(["MOVER", "NEWSY"]);
+});
+
+test("DISCOVERY_SCAN_MARKET=false turns the scan off", async () => {
+  const s = setup({ env: { DISCOVERY_SCAN_MARKET: "false" } });
+  s.fake.state.movers = ["MOVER"];
+  s.liquid("MOVER");
+  s.tradable.add("MOVER");
+  expect(await s.run([])).toEqual([]);
+  expect(s.llm.calls.length).toBe(0);
 });
 
 test("ignores a triage symbol that was not sent", async () => {

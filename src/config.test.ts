@@ -18,10 +18,10 @@ test("defaults", () => {
   expect(c.risk).toMatchObject({
     maxPositionPct: 0.05, riskPerTradePct: 0.005, minStopPct: 0.01, maxStopPct: 0.1,
     maxOpenPositions: 8, maxInvestedPct: 0.6, maxEntriesPerDay: 4, dailyLossLimitPct: 0.02, minConfidence: 0.6,
-    entryCutoffMinutes: 30, cooldownTradingDays: 1, watchTtlTradingDays: 3, entryLimitBufferPct: 0.002,
+    entryCutoffMinutes: 30, cooldownTradingDays: 1, watchTtlTradingDays: 3, entryLimitBufferPct: 0.002, maxAdds: 1,
   });
   expect(c.discovery).toMatchObject({
-    minPrice: 5, minAvgDollarVolume: 20_000_000, maxTriageCandidates: 15, maxDraftsPerRun: 3, maxWatching: 12,
+    minPrice: 5, minAvgDollarVolume: 20_000_000, maxTriageCandidates: 15, maxDraftsPerRun: 4, maxWatching: 15, scanMarket: true,
     excludeSymbols: [],
   });
   expect(c.gotify).toEqual({ url: null, token: null });

@@ -44,7 +44,7 @@ function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["decid
       req.purpose === "triage"
         ? (answers.triage ?? {
             items: (JSON.parse(req.user).candidates as Array<{ symbol: string }>).map((c) => ({
-              symbol: c.symbol, sameCompany: true, material: true, direction: "bullish", novelty: "new", reason: "real catalyst",
+              symbol: c.symbol, sameCompany: true, pick: true, material: true, direction: "bullish", novelty: "new", reason: "real catalyst",
             })),
           })
         : req.purpose === "thesis.draft" ? (answers.drafts[req.symbol!] ?? draft())

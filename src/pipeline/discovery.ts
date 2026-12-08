@@ -7,13 +7,18 @@ import type { Candidate } from "../decider/types";
 import { type Llm, LlmError } from "../llm/types";
 import type { EventLog, Now } from "../log/events";
 import { listOpenTheses } from "../thesis/store";
-import { headlineBaseline, headlineCounts } from "./news";
+import { headlineBaseline, headlineCounts, newsForSymbolSince } from "./news";
 import { type MarketContext, type SignalSnapshot, buildSnapshots } from "./signals";
 
 /** Most symbols screened in one run. Bounds the market-data cost of a very busy news day. */
 const SCREEN_LIMIT = 600;
 /** A move beyond this adds nothing more to the ranking; it mostly means a data glitch or a tiny float. */
 const MOVE_CAP_PCT = 20;
+/** How many top gainers and how many most-traded stocks the market scan asks for. */
+const SCAN_TOP = 50;
+/** News interest given to a scanned stock with no fresh headline: half of one headline of its own. */
+const SCAN_INTEREST = 0.5;
+const DAY_MS = 86_400_000;
 
 /** How far the price has risen on the news, in percent. Until today's session prints, yesterday's move is the reaction. */
 function reaction(snap: SignalSnapshot): number {
@@ -30,7 +35,15 @@ function reaction(snap: SignalSnapshot): number {
  */
 export async function discover(
   deps: { db: Db; llm: Llm; log: EventLog; marketData: MarketDataClient; config: Config; now: Now },
-  a: { runId: number; newItems: NewsItem[]; session: CalendarDay | null; market: MarketContext; companyOf: (symbol: string) => string | null }
+  a: {
+    runId: number;
+    newItems: NewsItem[];
+    session: CalendarDay | null;
+    market: MarketContext;
+    companyOf: (symbol: string) => string | null;
+    /** The tradable universe. Scanned symbols outside it are dropped. */
+    tradable: Set<string>;
+  }
 ): Promise<Candidate[]> {
   const { db, log } = deps;
   const limits = deps.config.discovery;
@@ -51,6 +64,21 @@ export async function discover(
       bySymbol.set(symbol, list);
     }
   }
+
+  // Market scan: today's gainers and most-traded stocks are in play even when the news feed missed them.
+  const scanned = new Set<string>();
+  if (limits.scanMarket && a.session) {
+    try {
+      const dayAgo = new Date(deps.now().getTime() - DAY_MS).toISOString();
+      for (const symbol of await deps.marketData.getMarketMovers(SCAN_TOP)) {
+        if (taken.has(symbol) || bySymbol.has(symbol) || !a.tradable.has(symbol)) continue;
+        scanned.add(symbol);
+        bySymbol.set(symbol, newsForSymbolSince(db, symbol, dayAgo));
+      }
+    } catch (err) {
+      log.emit({ type: "discovery.scan_failed", level: "warn", message: err instanceof Error ? err.message : String(err) });
+    }
+  }
   if (bySymbol.size === 0) return [];
 
   // News interest: how much of this run's news is really about the symbol, against how much it usually gets.
@@ -66,7 +94,7 @@ export async function discover(
         symbol,
         news: [...news].sort((x, y) => x.createdAt.localeCompare(y.createdAt)),
         newest: newest(news),
-        interest: Math.log2(1 + weight) / (1 + usualPerDay),
+        interest: scanned.has(symbol) && news.length === 0 ? SCAN_INTEREST : Math.log2(1 + weight) / (1 + usualPerDay),
       };
     })
     .sort((x, y) => y.interest - x.interest || y.newest.localeCompare(x.newest) || x.symbol.localeCompare(y.symbol))
@@ -96,7 +124,7 @@ export async function discover(
     log.emit({
       type: "discovery.filtered",
       message: `${dropped.length} of ${byInterest.length} symbols dropped by price and liquidity filters`,
-      data: { counts, dropped: dropped.slice(0, 100), withNews: bySymbol.size, screened: byInterest.length },
+      data: { counts, dropped: dropped.slice(0, 100), withNews: bySymbol.size - scanned.size, scanned: scanned.size, screened: byInterest.length },
     });
   }
 
@@ -107,10 +135,10 @@ export async function discover(
   const prompt = triagePrompt({
     now,
     market: a.market,
-    candidates: sent.map((c) => ({ ...c, company: a.companyOf(c.symbol), counts: headlineCounts(db, c.symbol, now), snapshot: snapshots[c.symbol]! })),
+    candidates: sent.map((c) => ({ ...c, company: a.companyOf(c.symbol), source: scanned.has(c.symbol) ? "scan" : "news", counts: headlineCounts(db, c.symbol, now), snapshot: snapshots[c.symbol]! })),
   });
 
-  let items: Array<{ symbol: string; sameCompany: boolean; material: boolean; direction: string; novelty: string; reason: string }>;
+  let items: Array<{ symbol: string; sameCompany: boolean; pick: boolean; material: boolean; direction: string; novelty: string; reason: string }>;
   try {
     const result = await deps.llm.generate({ tier: "cheap", purpose: "triage", ...prompt, schema: TriageSchema }, a.runId);
     items = result.data.items;
@@ -134,7 +162,7 @@ export async function discover(
       continue;
     }
     // A headline about another company that shares the ticker must never become a trade, whatever else the model said.
-    const wanted = item.sameCompany && item.material && item.direction === "bullish" && item.novelty === "new";
+    const wanted = item.sameCompany && item.pick && item.direction === "bullish";
     if (wanted && selected.length < room && !selected.some((c) => c.symbol === item.symbol)) {
       selected.push({ symbol: known.symbol, company: a.companyOf(known.symbol), news: known.news, snapshot: snapshots[known.symbol]! });
     }
@@ -142,7 +170,7 @@ export async function discover(
   log.emit({
     type: "triage.result",
     message: `${items.length} triaged, ${selected.length} selected for drafting`,
-    data: { items, selected: selected.map((c) => c.symbol) },
+    data: { items, selected: selected.map((c) => c.symbol), scanned: [...scanned].filter((s) => sentBySymbol.has(s)) },
   });
   return selected;
 }

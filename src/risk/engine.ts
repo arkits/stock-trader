@@ -91,7 +91,7 @@ export function evaluate(input: RiskInput): RiskDecision {
   }
   const { confidence, stopPrice, entryMaxPrice } = thesis.current;
   if (confidence < s.minConfidence) return reject("min_confidence", `confidence ${confidence} is below ${s.minConfidence}`);
-  if (!isEnter && thesis.adds >= 1) return reject("add_limit", "this thesis has already been added to once");
+  if (!isEnter && thesis.adds >= s.maxAdds) return reject("add_limit", `this thesis has been added to ${thesis.adds} time(s), the limit is ${s.maxAdds}`);
   if (price > entryMaxPrice + EPS) return reject("price_above_entry_max", `price ${usd(price)} is above the thesis maximum ${usd(entryMaxPrice)}`);
 
   const lowestStop = price * (1 - s.maxStopPct);

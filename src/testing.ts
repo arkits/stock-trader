@@ -44,3 +44,9 @@ export const TEST_FIELDS: ThesisFields = {
   catalyst: "Raised guidance", newsIds: [], rationale: "Estimates move up", horizon: "days", reviewBy: "2026-12-15",
   entryMaxPrice: 101, targetPrice: 112, stopPrice: 96, invalidation: ["Guidance walked back"], confidence: 0.7,
 };
+
+/** A portfolio block for decider tests: an empty account with the default limits. */
+export const TEST_PORTFOLIO = {
+  equity: 100_000, cash: 100_000, investedPct: 0, targetInvestedPct: 60, openPositions: 0, maxOpenPositions: 8,
+  maxPositionPct: 5, maxAdds: 1, minConfidence: 0.6,
+};

@@ -120,6 +120,12 @@ test("add tops up to target minus held; a second add → add_limit", () => {
   expect(rule({ ...add, thesis: active(), entriesToday: 4, stoppedOutRecently: true })).toBe("ok:30");
 });
 
+test("maxAdds allows more adds per thesis", () => {
+  const add = { ...base, intent: intent("add"), positions: [position("XYZ", 20)], settings: { ...base.settings, maxAdds: 3 } };
+  expect(rule({ ...add, thesis: active({}, { adds: 2 }) })).toBe("ok:30");
+  expect(rule({ ...add, thesis: active({}, { adds: 3 }) })).toBe("add_limit");
+});
+
 test("trim 0.5 of 11 shares sells 5; trim 0.01 sells 1; trim 1.0 is a full exit", () => {
   const held = { ...base, thesis: active({}, { qty: 11 }), positions: [position("XYZ", 11)] };
   expect(evaluate({ ...held, intent: intent("trim", 0.5) })).toEqual({ ok: true, side: "sell", qty: 5, isFullExit: false });

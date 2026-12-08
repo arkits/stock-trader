@@ -91,6 +91,8 @@ export interface MarketDataClient {
   getIntradayBars(symbols: string[], count: number): Promise<Record<string, Bar[]>>;
   getLatestTrades(symbols: string[]): Promise<Record<string, number>>;
   getLatestQuotes(symbols: string[]): Promise<Record<string, Quote>>;
+  /** Today's top percentage gainers and most-traded symbols, deduplicated, gainers first. Unfiltered: includes warrants and pennies. */
+  getMarketMovers(top: number): Promise<string[]>;
 }
 
 export interface NewsClient {

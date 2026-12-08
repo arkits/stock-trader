@@ -64,6 +64,14 @@ export function createMarketDataClient(
       return out;
     },
 
+    async getMarketMovers(top) {
+      const [movers, actives] = await Promise.all([
+        http<{ gainers: Array<{ symbol: string }> | null }>(DATA_URL, "/v1beta1/screener/stocks/movers", { query: { top } }),
+        http<{ most_actives: Array<{ symbol: string }> | null }>(DATA_URL, "/v1beta1/screener/stocks/most-actives", { query: { by: "trades", top } }),
+      ]);
+      return [...new Set([...(movers.gainers ?? []), ...(actives.most_actives ?? [])].map((m) => m.symbol))];
+    },
+
     async getLatestQuotes(symbols) {
       const out: Record<string, Quote> = {};
       for (const group of chunk(symbols, CHUNK)) {

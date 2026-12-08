@@ -18,6 +18,8 @@ export type RiskSettings = {
   cooldownTradingDays: number;
   watchTtlTradingDays: number;
   entryLimitBufferPct: number;
+  /** How many times one thesis may be added to after the entry. */
+  maxAdds: number;
 };
 
 export type Config = {
@@ -42,6 +44,8 @@ export type Config = {
     maxTriageCandidates: number;
     maxDraftsPerRun: number;
     maxWatching: number;
+    /** Also screen today's top gainers and most-traded stocks, not only symbols with fresh news. */
+    scanMarket: boolean;
     excludeSymbols: string[];
   };
   gotify: { url: string | null; token: string | null };
@@ -62,6 +66,7 @@ export const RISK_DEFAULTS: RiskSettings = {
   cooldownTradingDays: 1,
   watchTtlTradingDays: 3,
   entryLimitBufferPct: 0.002,
+  maxAdds: 1,
 };
 
 /** What each RISK_* override may be set to. Anything outside is almost certainly a typo, so startup refuses it. */
@@ -79,6 +84,7 @@ const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true }> = {
   cooldownTradingDays: { max: 30, whole: true },
   watchTtlTradingDays: { max: 30, whole: true },
   entryLimitBufferPct: { max: 0.05 },
+  maxAdds: { max: 10, whole: true },
 };
 
 type Env = Record<string, string | undefined>;
@@ -95,6 +101,7 @@ const EnvSchema = z.object({
   PORT: str,
   LOOP_INTERVAL_MINUTES: str,
   TICK_OFFSET_MINUTES: str,
+  DISCOVERY_SCAN_MARKET: str,
   DRY_RUN: str,
   LLM_PROVIDER: provider,
   LLM_FALLBACK_PROVIDER: provider,
@@ -210,8 +217,9 @@ export function loadConfig(env: Env = process.env): Config {
       minPrice: 5,
       minAvgDollarVolume: 20_000_000,
       maxTriageCandidates: 15,
-      maxDraftsPerRun: 3,
-      maxWatching: 12,
+      maxDraftsPerRun: 4,
+      maxWatching: 15,
+      scanMarket: (e.DISCOVERY_SCAN_MARKET ?? "true").toLowerCase() !== "false",
       excludeSymbols: (e.EXCLUDE_SYMBOLS ?? "")
         .split(",")
         .map((s) => s.trim().toUpperCase())

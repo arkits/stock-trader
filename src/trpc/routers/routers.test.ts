@@ -281,7 +281,7 @@ test("config.get contains no secret", async () => {
   expect(result).toMatchObject({
     alpaca: { baseUrl: "https://paper-api.alpaca.markets" }, dryRun: true, loopIntervalMinutes: 15,
     llm: { provider: "claude-sdk", fallbackProvider: "openrouter", models: { openrouter: { cheap: "a/cheap", strong: "a/strong" } } },
-    risk: { maxOpenPositions: 8 }, discovery: { maxWatching: 12 },
+    risk: { maxOpenPositions: 8 }, discovery: { maxWatching: 15 },
     gotify: { url: "https://gotify.example", configured: true }, dashboardPasswordSet: true,
   });
 });
