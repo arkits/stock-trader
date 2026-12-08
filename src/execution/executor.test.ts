@@ -290,3 +290,19 @@ test("a submit that fails with nothing at the broker still throws", async () => 
   await expect(s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).rejects.toThrow("timeout");
   expect(s.rows()).toEqual([]);
 });
+
+test("a sub-dollar limit is sent with its four decimals", async () => {
+  const s = execSetup();
+  const thesis = s.watch();
+  s.fake.state.fillMode = "none";
+  await s.run(5, thesis, s.intent(thesis, "enter"), { ok: true, side: "buy", qty: 1000, limitPrice: 0.5133 });
+  expect(s.submitted[0]!.limitPrice).toBe(0.5133);
+});
+
+test("an add averages the entry price over all the shares held", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(30); // fills at 100
+  s.fake.state.trades.XYZ = 110;
+  await s.run(6, thesis, s.intent(thesis, "add"), buy(20));
+  expect(s.thesis(thesis.id)).toMatchObject({ qty: 50, entryPrice: 104 });
+});

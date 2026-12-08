@@ -61,7 +61,7 @@ const POSTMORTEM_TASK = `Task: post-mortem. This thesis is closed. Compare what 
 - lesson: one or two sentences the bot can apply to future trades. Make it specific and checkable ("a guidance raise that fades by the close on heavy volume is not worth holding overnight"), not a platitude ("be careful with earnings"). If the outcome was mostly luck or market drift, say that instead of inventing a lesson.
 
 closeReason says how it ended: stop (the broker stop filled), thesis_exit (a review chose to sell), invalidated (a review retired the thesis), expired (never entered and timed out, or past its review date), intraday_close (sold at the last tick of the day), manual (the position was closed outside the bot).
-An outcome of not_entered means the bot watched and never bought. The lesson is then about the selection or the entry terms: was the idea wrong, or was the entry price too tight for a move that happened anyway?
+An outcome of unknown means the position was closed outside the bot and its exit price is not known. An outcome of not_entered means the bot watched and never bought. The lesson is then about the selection or the entry terms: was the idea wrong, or was the entry price too tight for a move that happened anyway?
 Your lesson is shown to future thesis drafts and reviews.`;
 
 const SUMMARY_LIMIT = 400;

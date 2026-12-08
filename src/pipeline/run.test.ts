@@ -407,3 +407,16 @@ test("a headline is shown to the reviews as new once, however long the run took 
   const shown = s.llm.calls.filter((c) => c.purpose === "thesis.review").map((c) => (JSON.parse(c.user).news as Array<{ id: number }>).map((n) => n.id));
   expect(shown).toEqual([[1], []]);
 });
+
+test("a stop-out keeps the symbol out for the whole next trading day too", async () => {
+  const intents: Intent[] = [];
+  const s = setup({ deciderFor: () => ({ decide: async () => intents }) });
+  const old = markEntered(s.db, createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t }).id, {
+    price: 100, qty: 10, now: s.clock.t,
+  });
+  closeThesis(s.db, old.id, "stop", { exitPrice: 96, now: new Date("2026-12-07T19:00:00.000Z") }); // yesterday afternoon
+  const again = createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+  intents.push({ thesisId: again.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
+  await s.tick();
+  expect(s.events().filter((e) => e.type === "risk.rejected").map((e) => (e.data as { rule: string }).rule)).toEqual(["cooldown"]);
+});

@@ -176,3 +176,10 @@ test("every rejection explains itself", () => {
   expect(d).toMatchObject({ ok: false, rule: "stop_invalid" });
   expect(!d.ok && d.detail).toMatch(/99\.5/);
 });
+
+test("the entry limit never rounds above the thesis maximum, and sub-dollar limits keep four decimals", () => {
+  const d = evaluate({ ...base, price: 100.9, thesis: thesis({ entryMaxPrice: 101.005 }) });
+  expect(d).toMatchObject({ ok: true, limitPrice: 101 });
+  const penny = evaluate({ ...base, price: 0.5123, thesis: thesis({ entryMaxPrice: 0.52, stopPrice: 0.47, targetPrice: 0.6 }) });
+  expect(penny).toMatchObject({ ok: true, limitPrice: 0.5133 });
+});

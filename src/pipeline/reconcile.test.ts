@@ -81,7 +81,7 @@ test("a 2-share position with no thesis is adopted as an active thesis with a st
   await reconcile(s.deps, 6, OPEN);
   const thesis = getOpenThesisBySymbol(s.db, "AAPL")!;
   expect(thesis).toMatchObject({
-    status: "active", qty: 2, entryPrice: 264.435, entryStopPrice: 320.25, catalystPrice: 348.1,
+    status: "active", qty: 2, entryPrice: 348.1, entryStopPrice: 320.25, catalystPrice: 348.1,
     current: {
       catalyst: "inherited position", rationale: "Position existed before the bot managed it.", horizon: "weeks", reviewBy: "2026-12-15",
       entryMaxPrice: 348.1, targetPrice: 382.91, stopPrice: 320.25, confidence: 0.5, newsIds: [],
@@ -168,4 +168,49 @@ test("a short position is reported as an error and alerted once a day, never ado
   expect(s.alerts.map((a) => [a.title, a.priority])).toEqual([["Short position in XYZ", 9]]);
   expect(s.types()).not.toContain("reconcile.dust");
   expect(s.submitted).toEqual([]);
+});
+
+test("an adopted position is measured from the price at adoption, not from what was paid before the bot", async () => {
+  const s = execSetup();
+  s.fake.state.positions = [{ symbol: "AAPL", qty: 2, avgEntryPrice: 264.435, marketValue: 696.2, currentPrice: 348.1, unrealizedPlPct: 31.6 }];
+  await reconcile(s.deps, 6, OPEN);
+  expect(getOpenThesisBySymbol(s.db, "AAPL")!.entryPrice).toBe(348.1);
+  expect(s.events().find((e) => e.type === "thesis.adopted")!.data).toMatchObject({ avgEntryPrice: 264.435, price: 348.1 });
+});
+
+test("a position under a dollar gets a stop priced to the broker's four decimals, never 0.00", async () => {
+  const s = execSetup();
+  s.fake.state.positions = [
+    { symbol: "PENNY", qty: 1000, avgEntryPrice: 0.5, marketValue: 500, currentPrice: 0.5, unrealizedPlPct: 0 },
+    { symbol: "TINY", qty: 5000, avgEntryPrice: 0.0123, marketValue: 61.5, currentPrice: 0.0123, unrealizedPlPct: 0 },
+  ];
+  await reconcile(s.deps, 6, OPEN);
+  expect(getOpenThesisBySymbol(s.db, "PENNY")!.current).toMatchObject({ stopPrice: 0.46, targetPrice: 0.55 });
+  expect(getOpenThesisBySymbol(s.db, "TINY")!.current).toMatchObject({ stopPrice: 0.0113, targetPrice: 0.0135 });
+  expect(s.openStops("TINY").map((o) => o.stopPrice)).toEqual([0.0113]);
+});
+
+test("a stop that fills while reconcile is running closes the thesis as a stop-out, not manual", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(50);
+  const realPositions = s.deps.trading.getPositions;
+  s.deps.trading.getPositions = async () => {
+    // The stop fills after the order refresh in step 1, just before positions are read.
+    Object.assign(s.openStops()[0]!, { status: "filled", filledQty: 50, filledAvgPrice: 95.8, filledAt: "2026-12-08T15:07:00.000Z" });
+    s.fake.state.positions = [];
+    return realPositions();
+  };
+  await reconcile(s.deps, 6, OPEN);
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "stop", exitPrice: 95.8 });
+});
+
+test("in a dry run reconcile only reads the broker: a stale entry is left open and logged", async () => {
+  const s = execSetup();
+  s.fake.state.fillMode = "none";
+  const thesis = s.watch();
+  await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  await reconcile(s.deps, 6, { allowed: false, reason: "dry_run" });
+  expect(s.cancelled).toEqual([]);
+  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("accepted");
+  expect(s.types()).toContain("reconcile.cancel_skipped");
 });

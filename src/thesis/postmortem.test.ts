@@ -82,7 +82,7 @@ test("+0.3% → flat; −0.6% → loss", async () => {
   s.trade("LOSS", 100, 99.4, "stop");
   s.trade("GONE", 100, null, "manual");
   await s.run();
-  expect(s.stored().map((l) => [l.symbol, l.outcome])).toEqual([["FLAT", "flat"], ["LOSS", "loss"], ["GONE", "flat"]]);
+  expect(s.stored().map((l) => [l.symbol, l.outcome])).toEqual([["FLAT", "flat"], ["LOSS", "loss"], ["GONE", "unknown"]]);
   expect(s.stored()[2]!.returnPct).toBeNull();
 });
 

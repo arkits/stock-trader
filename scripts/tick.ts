@@ -1,4 +1,6 @@
 // One manual run against the paper account with orders forced off. Prints the run's events as they were logged.
+// Dry run makes it read-only at the broker: no orders, no cancels. It writes to the local database (DATA_DIR) and
+// makes real model calls.
 //   bun run scripts/tick.ts
 import { eq } from "drizzle-orm";
 import { createApp } from "../src/app";

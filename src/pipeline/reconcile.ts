@@ -2,10 +2,10 @@ import { and, eq, lt, notInArray } from "drizzle-orm";
 import { AlpacaError, type BrokerOrder } from "../alpaca/types";
 import { orders } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
-import { DONE_STATUSES, type ExecDeps, type OrderRow, type TradeGate, cancelAndSync, ensureStops, syncOrder } from "../execution/executor";
-import { closeThesis, createThesis, getOpenThesisBySymbol, listTheses, markEntered, setQty } from "../thesis/store";
+import { DONE_STATUSES, type ExecDeps, type OrderRow, type TradeGate, cancelAndSync, ensureStops, syncOrder, syncThesisOrders } from "../execution/executor";
+import { roundPrice } from "../lib/price";
+import { closeThesis, createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered, setQty } from "../thesis/store";
 
-const round2 = (n: number): number => Math.round(n * 100) / 100;
 const DAY_MS = 86_400_000;
 const ADOPT_STOP_PCT = 0.08;
 const ADOPT_TARGET_PCT = 0.1;
@@ -20,6 +20,8 @@ const BOT_ORDER_ID = /^r\d+-t\d+-/;
 export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate): Promise<void> {
   const { db, log, trading } = deps;
   const now = deps.now();
+  // A dry run sends nothing to the broker, cancels included: it may be a local test run against the live paper account.
+  const readOnly = !gate.allowed && gate.reason === "dry_run";
   const unfinished = (): OrderRow[] => db.select().from(orders).where(notInArray(orders.status, DONE_STATUSES)).all();
 
   // 1. Refresh every order that could still have changed, and apply fills the thesis has not seen.
@@ -47,6 +49,10 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
     .all();
   for (const row of stale) {
     if (!row.alpacaOrderId) continue;
+    if (readOnly) {
+      log.emit({ type: "reconcile.cancel_skipped", symbol: row.symbol, thesisId: row.thesisId, message: `dry run: ${row.role} order from run ${row.runId} left open` });
+      continue;
+    }
     const final = await cancelAndSync(deps, await trading.getOrder(row.alpacaOrderId));
     log.emit({
       type: "order.cancelled_unfilled", symbol: row.symbol, thesisId: row.thesisId,
@@ -60,6 +66,10 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
   const known = new Set(db.select({ id: orders.alpacaOrderId }).from(orders).all().map((r) => r.id));
   for (const open of await trading.getOpenOrders()) {
     if (open.side !== "buy" || known.has(open.id) || !BOT_ORDER_ID.test(open.clientOrderId)) continue;
+    if (readOnly) {
+      log.emit({ type: "reconcile.cancel_skipped", symbol: open.symbol, message: `dry run: unrecorded buy ${open.clientOrderId} left open` });
+      continue;
+    }
     const final = await cancelAndSync(deps, open);
     log.emit({
       type: "reconcile.orphan_order", level: "warn", symbol: open.symbol,
@@ -90,6 +100,9 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
   for (const thesis of listTheses(db, "active")) {
     const held = Math.floor(heldBySymbol.get(thesis.symbol)?.qty ?? 0);
     if (held < 1) {
+      // The stop may have filled after step 1 read it. Read the thesis's orders once more before blaming a person.
+      await syncThesisOrders(deps, thesis.id);
+      if (getThesis(db, thesis.id)?.status === "closed") continue;
       // A stop-out was already applied in step 1. Anything else that emptied the position happened outside the bot.
       closeThesis(db, thesis.id, "manual", { exitPrice: null, now });
       log.emit({ type: "thesis.closed", level: "warn", symbol: thesis.symbol, thesisId: thesis.id, message: "the position is gone and no bot order explains it; closed as manual", data: { closeReason: "manual" } });
@@ -125,11 +138,12 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
       fields: {
         catalyst: "inherited position", newsIds: [], rationale: "Position existed before the bot managed it.", horizon: "weeks",
         reviewBy: new Date(now.getTime() + 7 * DAY_MS).toISOString().slice(0, 10), entryMaxPrice: price,
-        targetPrice: round2(price * (1 + ADOPT_TARGET_PCT)), stopPrice: round2(price * (1 - ADOPT_STOP_PCT)),
+        targetPrice: roundPrice(price * (1 + ADOPT_TARGET_PCT)), stopPrice: roundPrice(price * (1 - ADOPT_STOP_PCT)),
         invalidation: ["The first review finds no reason to keep holding it."], confidence: 0.5,
       },
     });
-    markEntered(db, adopted.id, { price: position.avgEntryPrice, qty: held, now });
+    // The bot's result is measured from the day it took the position over, not from what was paid before it.
+    markEntered(db, adopted.id, { price, qty: held, now });
     log.emit({
       type: "thesis.adopted", symbol: position.symbol, thesisId: adopted.id,
       message: `adopted ${held} shares held outside the bot; stop set ${ADOPT_STOP_PCT * 100}% below the price`,

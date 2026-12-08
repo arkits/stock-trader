@@ -76,3 +76,12 @@ test("DRY_RUN=false and EXCLUDE_SYMBOLS parse", () => {
 test("missing Alpaca keys is an error naming the variable", () => {
   expect(() => loadConfig({ CLAUDE_CODE_OAUTH_TOKEN: "t" })).toThrow(/APCA_API_KEY_ID/);
 });
+
+test("RISK_* overrides out of their sensible range are refused", () => {
+  expect(() => loadConfig({ ...base, RISK_MAX_POSITION_PCT: "5" })).toThrow("RISK_MAX_POSITION_PCT");
+  expect(() => loadConfig({ ...base, RISK_MAX_OPEN_POSITIONS: "2.5" })).toThrow("whole number");
+  expect(() => loadConfig({ ...base, RISK_MIN_CONFIDENCE: "1.5" })).toThrow("RISK_MIN_CONFIDENCE");
+  expect(() => loadConfig({ ...base, RISK_MIN_STOP_PCT: "0.2" })).toThrow("RISK_MIN_STOP_PCT");
+  expect(() => loadConfig({ ...base, RISK_ENTRY_CUTOFF_MINUTES: "500" })).toThrow("RISK_ENTRY_CUTOFF_MINUTES");
+  expect(loadConfig({ ...base, RISK_MAX_POSITION_PCT: "0.1", RISK_MAX_OPEN_POSITIONS: "3" }).risk).toMatchObject({ maxPositionPct: 0.1, maxOpenPositions: 3 });
+});

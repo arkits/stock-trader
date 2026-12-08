@@ -130,6 +130,18 @@ export function setQty(db: Db, thesisId: number, qty: number, opts: { countAdd?:
   return mustGet(db, thesisId);
 }
 
+/** More shares of a held position: the entry price becomes the average over everything held. */
+export function addShares(db: Db, thesisId: number, a: { qty: number; price: number; countAdd?: boolean }): Thesis {
+  const thesis = mustGet(db, thesisId);
+  const total = thesis.qty + a.qty;
+  const entryPrice = thesis.entryPrice !== null && thesis.qty > 0 ? (thesis.entryPrice * thesis.qty + a.price * a.qty) / total : a.price;
+  db.update(theses)
+    .set({ qty: total, entryPrice, ...(a.countAdd ? { adds: sql`${theses.adds} + 1` } : {}) })
+    .where(eq(theses.id, thesisId))
+    .run();
+  return mustGet(db, thesisId);
+}
+
 export function closeThesis(db: Db, thesisId: number, reason: CloseReason, a: { exitPrice: number | null; now: Date }): Thesis {
   db.update(theses)
     .set({ status: "closed", closeReason: reason, closedAt: a.now.toISOString(), exitPrice: a.exitPrice, qty: 0 })

@@ -67,7 +67,7 @@ bun run start           # http://localhost:4108
 
 To use OpenRouter instead, set `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_CHEAP` and `OPENROUTER_MODEL_STRONG`. `LLM_FALLBACK_PROVIDER` names a second provider to try when a call to the first fails.
 
-Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, and the `RISK_*` limits.
+Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, and the `RISK_*` limits (startup refuses values outside a sensible range, such as a percentage above 1 or a fractional count).
 
 ## Development
 
@@ -117,7 +117,11 @@ git push dokku <branch>:main
 
 `deploy-env-to-dokku.sh` sends the variables over ssh straight into `dokku config:set`; nothing is written to a file on the server. It refuses to push `DRY_RUN=false` unless you pass `--live`, so a local `.env` set up for live trading cannot switch the server over by accident. Keep `DRY_RUN=true` for the first day.
 
-Deploy while the market is closed, or right after a run has finished: a restart stops a run that is under way, and the next run's reconcile has to tidy up after it.
+On a stop signal the bot stops scheduling and waits up to five minutes for a run under way to finish. Docker must allow that long, once, on the server:
+
+```bash
+dokku ps:set stock-trader stop-timeout-seconds 330
+```
 
 After a deploy:
 

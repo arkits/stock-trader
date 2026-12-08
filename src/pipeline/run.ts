@@ -134,7 +134,8 @@ export function createRunHandler(deps: AppDeps): RunHandler {
         .from(theses)
         .where(and(eq(theses.symbol, symbol), eq(theses.closeReason, "stop")))
         .all()
-        .some((t) => t.closedAt !== null && tradingDaysSince(t.closedAt) < config.risk.cooldownTradingDays);
+        // The session the stop fired in does not count: cooldownTradingDays whole sessions must pass after it.
+        .some((t) => t.closedAt !== null && tradingDaysSince(t.closedAt) <= config.risk.cooldownTradingDays);
 
     let riskAccount = account;
     let committedCash = 0;

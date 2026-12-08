@@ -1,8 +1,11 @@
 import { Link } from "react-router-dom";
 import { Delta, Empty, Figure, Loading, PageHeader, Problem, RunStatusTag, Section } from "@/components/bits";
 import { KillSwitch } from "@/components/KillSwitch";
-import { ReturnChart } from "@/components/ReturnChart";
 import { dateTime, day, price, relative, shares, usd } from "@/lib/format";
+import { Suspense, lazy } from "react";
+
+// The chart library is most of the dashboard's weight; it loads only on the page that draws it.
+const ReturnChart = lazy(() => import("@/components/ReturnChart").then((m) => ({ default: m.ReturnChart })));
 import { trpc } from "@/trpc";
 
 function StatusStrip() {
@@ -80,7 +83,7 @@ export function Overview() {
 
           <Section title="Return" aside={last ? `updated ${dateTime(last.ts)}` : undefined}>
             <div className="border bg-card p-3 sm:p-4">
-              {o.series.length > 1 ? <ReturnChart series={o.series} /> : <Empty>The chart starts once the bot has completed two runs.</Empty>}
+              {o.series.length > 1 ? <Suspense fallback={<div className="h-72 sm:h-80" />}><ReturnChart series={o.series} /></Suspense> : <Empty>The chart starts once the bot has completed two runs.</Empty>}
             </div>
           </Section>
 

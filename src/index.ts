@@ -3,6 +3,7 @@ import { serveStatic } from "hono/bun";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
+import { createShutdown } from "./shutdown";
 import { basicAuth } from "./trpc/auth";
 import { createFetchContext } from "./trpc/context";
 import { createAppRouter } from "./trpc/routers";
@@ -46,9 +47,6 @@ console.log(
   })
 );
 
-const shutdown = () => {
-  runner.stop();
-  process.exit(0);
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+const shutdown = createShutdown({ runner, exit: (code) => process.exit(code) });
+process.on("SIGTERM", () => void shutdown());
+process.on("SIGINT", () => void shutdown());

@@ -41,7 +41,7 @@ export function measure(db: Db, thesis: Thesis): PostmortemResult {
   const closedAt = thesis.closedAt ?? thesis.enteredAt;
   const holdingDays = round((new Date(closedAt).getTime() - new Date(thesis.enteredAt).getTime()) / DAY_MS, 2);
   // A position closed outside the bot has no exit price on record, so its return is unknown.
-  if (thesis.exitPrice === null || thesis.entryPrice <= 0) return { outcome: "flat", returnPct: null, vsSpyPct: null, holdingDays };
+  if (thesis.exitPrice === null || thesis.entryPrice <= 0) return { outcome: "unknown", returnPct: null, vsSpyPct: null, holdingDays };
 
   const returnPct = round(((thesis.exitPrice - thesis.entryPrice) / thesis.entryPrice) * 100);
   const spyIn = spyNear(db, thesis.enteredAt);

@@ -2,6 +2,7 @@ import type { Intent, RunContext } from "../decider/types";
 import type { Db } from "../db";
 import type { EventLog } from "../log/events";
 import { closeThesis, listOpenTheses } from "./store";
+import type { Thesis } from "./types";
 
 /**
  * Rules code applies to theses no matter what the model said: a position at or below its stop is sold,
@@ -20,10 +21,11 @@ export function ruleIntents(ctx: RunContext, db: Db, log: EventLog, opts: { watc
         thesisId: thesis.id, symbol: thesis.symbol, action: "exit", trimFraction: null,
         reason: `price ${last} is at or below the stop ${thesis.current.stopPrice}`, source: "rule", closeReason: "stop",
       });
-    } else if (thesis.status === "active" && thesis.current.horizon === "intraday" && ctx.slot.isLastTick) {
+    } else if (thesis.status === "active" && thesis.current.horizon === "intraday" && (ctx.slot.isLastTick || heldOvernight(thesis, ctx))) {
       intents.push({
         thesisId: thesis.id, symbol: thesis.symbol, action: "exit", trimFraction: null,
-        reason: "intraday thesis closed at the last tick of the day", source: "rule", closeReason: "intraday_close",
+        reason: ctx.slot.isLastTick ? "intraday thesis closed at the last tick of the day" : "intraday thesis still held from an earlier session",
+        source: "rule", closeReason: "intraday_close",
       });
     } else if (thesis.status === "watching") {
       const age = ctx.tradingDaysSince(thesis.createdAt);
@@ -37,6 +39,12 @@ export function ruleIntents(ctx: RunContext, db: Db, log: EventLog, opts: { watc
     }
   }
   return intents;
+}
+
+/** True when the position was entered before today's session opened: the last tick that should have sold it did not run. */
+function heldOvernight(thesis: Thesis, ctx: RunContext): boolean {
+  const open = ctx.session?.open ?? null;
+  return open !== null && thesis.enteredAt !== null && thesis.enteredAt < open;
 }
 
 /** A rule intent replaces any model intent for the same thesis. */

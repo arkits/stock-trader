@@ -6,7 +6,8 @@ import { orders } from "../db/schema";
 import type { Intent } from "../decider/types";
 import type { EventLog, Now } from "../log/events";
 import type { RiskDecision } from "../risk/engine";
-import { closeThesis, getThesis, listTheses, markEntered, setQty } from "../thesis/store";
+import { addShares, closeThesis, getThesis, listTheses, markEntered, setQty } from "../thesis/store";
+import { roundPrice } from "../lib/price";
 import type { CloseReason, Thesis } from "../thesis/types";
 
 export type OrderRole = "entry" | "add" | "trim" | "exit" | "stop";
@@ -24,7 +25,6 @@ const POLL_MS = 1000;
 /** Broker answers that mean "this order is not acceptable", as opposed to "the broker is unwell". */
 const REJECTION_STATUSES = [400, 403, 422];
 
-const round2 = (n: number): number => Math.round(n * 100) / 100;
 const money = (n: number): string => n.toFixed(2);
 const sleeper = (deps: ExecDeps) => deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 const isRejection = (err: unknown): err is AlpacaError => err instanceof AlpacaError && REJECTION_STATUSES.includes(err.status);
@@ -62,7 +62,11 @@ export async function syncOrder(deps: ExecDeps, row: OrderRow, broker: BrokerOrd
   if (delta <= 0) return 0;
 
   const { symbol, thesisId, role } = row;
-  const price = broker.filledAvgPrice ?? row.limitPrice ?? row.stopPrice ?? 0;
+  const avg = broker.filledAvgPrice ?? row.limitPrice ?? row.stopPrice ?? 0;
+  // The broker reports one average for the whole order; the price of just the shares new since the last sync follows from it.
+  const before = row.filledQty * (row.filledAvgPrice ?? avg);
+  const incremental = row.filledQty > 0 && row.filledAvgPrice !== null ? (avg * filled - before) / delta : avg;
+  const price = incremental > 0 ? incremental : avg;
   const verb = row.side === "buy" ? "bought" : "sold";
   log.emit({
     type: "order.filled", symbol, thesisId, message: `${role}: ${verb} ${delta} ${symbol} @ ${money(price)}`,
@@ -80,7 +84,7 @@ export async function syncOrder(deps: ExecDeps, row: OrderRow, broker: BrokerOrd
       markEntered(db, thesisId, { price, qty: delta, now: deps.now() });
       log.emit({ type: "thesis.entered", symbol, thesisId, message: `entered ${delta} @ ${money(price)}`, data: { qty: delta, price } });
     } else {
-      setQty(db, thesisId, thesis.qty + delta, { countAdd: role === "add" && row.filledQty === 0 });
+      addShares(db, thesisId, { qty: delta, price, countAdd: role === "add" && row.filledQty === 0 });
     }
   } else {
     const remaining = thesis.qty - delta;
@@ -219,7 +223,7 @@ export async function ensureStops(deps: ExecDeps, runId: number, gate: TradeGate
     const stops = sells.filter((o) => o.type === "stop");
     if (sells.length > stops.length) continue; // an exit or trim is still working and holds the shares
 
-    const stopPrice = round2(thesis.current.stopPrice);
+    const stopPrice = roundPrice(thesis.current.stopPrice);
     const inPlace = stops.length === 1 && stops[0]!.qty === held && stops[0]!.stopPrice !== null && Math.abs(stops[0]!.stopPrice - stopPrice) < 0.005;
     if (inPlace) continue;
     for (const stale of stops) await cancelAndSync(deps, stale);
@@ -260,7 +264,7 @@ export async function executeDecision(
     if (role === "add" && !(await liftStop(deps, thesis))) return nothing;
     const placed = await submit(deps, {
       runId, thesis, role, intent,
-      req: { clientOrderId: clientOrderId(runId, thesis.id, role), symbol, side: "buy", type: "limit", qty: decision.qty, limitPrice: round2(decision.limitPrice), timeInForce: "day" },
+      req: { clientOrderId: clientOrderId(runId, thesis.id, role), symbol, side: "buy", type: "limit", qty: decision.qty, limitPrice: roundPrice(decision.limitPrice), timeInForce: "day" },
     });
     if (!placed) {
       if (role === "add") await ensureStops(deps, runId, gate); // the stop stepped aside for an add that never went out

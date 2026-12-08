@@ -51,6 +51,13 @@ test("an active thesis trading at or below its stop gets an exit as a stop-out",
   ]);
 });
 
+test("an intraday position still held from an earlier session is sold at the first run that can", () => {
+  const s = setup(false);
+  const t = s.add("DAY", "intraday", false);
+  markEntered(s.db, t.id, { price: 100, qty: 10, now: new Date("2026-12-07T19:00:00.000Z") }); // yesterday
+  expect(ruleIntents(s.ctx(), s.db, s.log).map((i) => [i.symbol, i.action, i.closeReason])).toEqual([["DAY", "exit", "intraday_close"]]);
+});
+
 test("intraday thesis on an earlier tick → nothing", () => {
   const s = setup(false);
   s.add("DAY", "intraday", true);

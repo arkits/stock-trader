@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { openDb } from "../db";
 import { events } from "../db/schema";
+import { eventsOf } from "../testing";
 import { createEventLog } from "./events";
 
 test("emit writes a row and a JSON line, seq increments", () => {
@@ -25,4 +26,14 @@ test("a log without a run stores a null runId", () => {
   const db = openDb(":memory:");
   createEventLog(db, null, { out: () => {} }).emit({ type: "settings.changed", message: "z" });
   expect(db.select().from(events).all()[0]!.runId).toBeNull();
+});
+
+test("a second log for the same run carries on the run's sequence", () => {
+  const db = openDb(":memory:");
+  const first = createEventLog(db, 4, { out: () => {} });
+  first.emit({ type: "a", message: "a" });
+  first.emit({ type: "b", message: "b" });
+  createEventLog(db, 4, { out: () => {} }).emit({ type: "c", message: "c" });
+  createEventLog(db, 5, { out: () => {} }).emit({ type: "d", message: "d" });
+  expect(eventsOf(db).map((e) => [e.runId, e.seq])).toEqual([[4, 0], [4, 1], [4, 2], [5, 0]]);
 });

@@ -1,6 +1,7 @@
 import type { Account, Position } from "../alpaca/types";
 import type { RiskSettings } from "../config";
 import type { Intent } from "../decider/types";
+import { floorPrice, roundPrice } from "../lib/price";
 import type { Thesis } from "../thesis/types";
 
 export type RuleName =
@@ -43,7 +44,6 @@ export type RiskDecision =
   | { ok: false; rule: RuleName; detail: string };
 
 const EPS = 1e-9;
-const round2 = (n: number): number => Math.round(n * 100) / 100;
 const reject = (rule: RuleName, detail: string): RiskDecision => ({ ok: false, rule, detail });
 const usd = (n: number): string => `$${n.toFixed(2)}`;
 
@@ -109,7 +109,7 @@ export function evaluate(input: RiskInput): RiskDecision {
   if (headroom <= 0) {
     return reject("max_invested", `${usd(invested + input.committedCash)} invested or committed, the limit is ${usd(account.equity * s.maxInvestedPct)}`);
   }
-  const limitPrice = Math.min(round2(price * (1 + s.entryLimitBufferPct)), entryMaxPrice);
+  const limitPrice = Math.min(roundPrice(price * (1 + s.entryLimitBufferPct)), floorPrice(entryMaxPrice));
   const affordable = Math.floor((account.cash - input.committedCash) / limitPrice + EPS);
   if (affordable <= 0) {
     return reject("insufficient_cash", `${usd(account.cash - input.committedCash)} of cash left, one share costs ${usd(limitPrice)}`);

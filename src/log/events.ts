@@ -1,3 +1,4 @@
+import { eq, max } from "drizzle-orm";
 import type { Db } from "../db";
 import { events } from "../db/schema";
 
@@ -25,7 +26,9 @@ export function createEventLog(
   const now = opts.now ?? (() => new Date());
   // Tests exercise the log through the database; the stdout copy is for `dokku logs`.
   const out = opts.out ?? (process.env.NODE_ENV === "test" ? () => {} : (line: string) => console.log(line));
-  let seq = 0;
+  // A run can have more than one log (the runner writes its own after the handler's); its sequence carries on.
+  let seq =
+    runId === null ? 0 : (db.select({ last: max(events.seq) }).from(events).where(eq(events.runId, runId)).get()?.last ?? -1) + 1;
   return {
     emit(e) {
       const row = {

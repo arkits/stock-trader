@@ -171,7 +171,7 @@ export const lessons = sqliteTable(
     thesisId: integer("thesis_id").notNull(),
     symbol: text("symbol").notNull(),
     createdAt: text("created_at").notNull(),
-    outcome: text("outcome", { enum: ["win", "loss", "flat", "not_entered"] }).notNull(),
+    outcome: text("outcome", { enum: ["win", "loss", "flat", "not_entered", "unknown"] }).notNull(),
     returnPct: real("return_pct"),
     vsSpyPct: real("vs_spy_pct"),
     holdingDays: real("holding_days"),

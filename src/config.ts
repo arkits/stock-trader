@@ -62,6 +62,23 @@ export const RISK_DEFAULTS: RiskSettings = {
   entryLimitBufferPct: 0.002,
 };
 
+/** What each RISK_* override may be set to. Anything outside is almost certainly a typo, so startup refuses it. */
+const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true }> = {
+  maxPositionPct: { max: 1 },
+  riskPerTradePct: { max: 0.1 },
+  minStopPct: { max: 0.5 },
+  maxStopPct: { max: 0.5 },
+  maxOpenPositions: { max: 100, whole: true },
+  maxInvestedPct: { max: 1 },
+  maxEntriesPerDay: { max: 100, whole: true },
+  dailyLossLimitPct: { max: 0.5 },
+  minConfidence: { max: 1 },
+  entryCutoffMinutes: { max: 390, whole: true },
+  cooldownTradingDays: { max: 30, whole: true },
+  watchTtlTradingDays: { max: 30, whole: true },
+  entryLimitBufferPct: { max: 0.05 },
+};
+
 type Env = Record<string, string | undefined>;
 
 const blankToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
@@ -144,7 +161,14 @@ export function loadConfig(env: Env = process.env): Config {
   const risk = { ...RISK_DEFAULTS };
   for (const key of Object.keys(RISK_DEFAULTS) as (keyof RiskSettings)[]) {
     const name = `RISK_${toUpperSnake(key)}`;
-    risk[key] = positiveNumber(blankToUndefined(env[name]) as string | undefined, RISK_DEFAULTS[key], name);
+    const value = positiveNumber(blankToUndefined(env[name]) as string | undefined, RISK_DEFAULTS[key], name);
+    const limit = RISK_LIMITS[key];
+    if (limit.whole && !Number.isInteger(value)) throw new Error(`Invalid env ${name}: expected a whole number, got "${env[name]}"`);
+    if (value > limit.max) throw new Error(`Invalid env ${name}: ${value} is above the allowed maximum ${limit.max}`);
+    risk[key] = value;
+  }
+  if (risk.minStopPct >= risk.maxStopPct) {
+    throw new Error(`Invalid env RISK_MIN_STOP_PCT: ${risk.minStopPct} must be below RISK_MAX_STOP_PCT (${risk.maxStopPct})`);
   }
 
   return {

@@ -60,7 +60,7 @@ export type Lesson = {
   thesisId: number;
   symbol: string;
   createdAt: string;
-  outcome: "win" | "loss" | "flat" | "not_entered";
+  outcome: "win" | "loss" | "flat" | "not_entered" | "unknown";
   returnPct: number | null;
   vsSpyPct: number | null;
   holdingDays: number | null;
