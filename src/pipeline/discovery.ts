@@ -15,10 +15,13 @@ const SCREEN_LIMIT = 600;
 /** A move beyond this adds nothing more to the ranking; it mostly means a data glitch or a tiny float. */
 const MOVE_CAP_PCT = 20;
 
-/** How far the price has moved on the news, in percent. Until today's session prints, yesterday's move is the reaction. */
+/** How far the price has risen on the news, in percent. Until today's session prints, yesterday's move is the reaction. */
 function reaction(snap: SignalSnapshot): number {
-  const today = Math.abs(snap.price.dayPct ?? 0);
-  return snap.volume.today === null ? Math.max(today, Math.abs(snap.price.prevDayPct ?? 0)) : today;
+  // Only a rise counts. The bot never shorts, so a stock falling on its news is not one it can use, and ranking it
+  // up by the size of its drop would only take a triage slot from a stock that might qualify.
+  const up = (pct: number | null) => Math.max(0, pct ?? 0);
+  const today = up(snap.price.dayPct);
+  return snap.volume.today === null ? Math.max(today, up(snap.price.prevDayPct)) : today;
 }
 
 /**

@@ -210,6 +210,19 @@ test("the wide screen uses light market data and only the finalists get full sna
   expect(daily).toEqual([[6, 22], [5, 260]]); // three symbols plus SPY, QQQ, IWM; then the two survivors plus the indexes
 });
 
+test("a stock falling on its news gets no boost: the bot only buys, so a drop is not a reason to look", async () => {
+  const s = setup();
+  s.liquid("FLAT");
+  s.liquid("FALLER");
+  s.liquid("YFALL");
+  s.fake.state.trades.FALLER = 92; // -8% today
+  const bars = s.fake.state.dailyBars.YFALL!;
+  bars[bars.length - 1] = { ...bars.at(-1)!, c: 80 }; // -20% in the last session, before today has printed
+  s.fake.state.trades.YFALL = 80;
+  await s.run([...Array.from({ length: 6 }, (_, i) => headline("FLAT", 5 + i)), headline("FALLER", 50), headline("YFALL", 600)]);
+  expect(s.sent()[0]).toBe("FLAT");
+});
+
 test("before today's session has printed, yesterday's move counts as the reaction", async () => {
   const s = setup();
   s.liquid("FLAT");
