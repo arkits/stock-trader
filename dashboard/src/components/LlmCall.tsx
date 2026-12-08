@@ -26,7 +26,7 @@ export function LlmCallProvider({ children }: { children: ReactNode }) {
 
 function Block({ text }: { text: string | null }) {
   if (!text) return <p className="py-4 text-muted-foreground italic">Nothing was recorded.</p>;
-  return <pre className="num max-h-[55dvh] overflow-auto border bg-muted/50 p-3 text-xs leading-relaxed break-words whitespace-pre-wrap">{text}</pre>;
+  return <pre className="num max-h-[55dvh] overflow-auto rounded-lg border bg-black/40 p-3 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/85">{text}</pre>;
 }
 
 /** Prompts and answers are stored as written; JSON is re-indented only for reading. */
@@ -45,7 +45,7 @@ function CallBody({ id }: { id: number }) {
     return (
       <>
         <DialogHeader>
-          <DialogTitle className="font-serif text-xl">Model call #{id}</DialogTitle>
+          <DialogTitle className="text-lg font-semibold tracking-tight">Model call #{id}</DialogTitle>
           <DialogDescription>Loading the record.</DialogDescription>
         </DialogHeader>
         <Loading />
@@ -56,7 +56,7 @@ function CallBody({ id }: { id: number }) {
     return (
       <>
         <DialogHeader>
-          <DialogTitle className="font-serif text-xl">Model call #{id}</DialogTitle>
+          <DialogTitle className="text-lg font-semibold tracking-tight">Model call #{id}</DialogTitle>
           <DialogDescription>The record could not be loaded.</DialogDescription>
         </DialogHeader>
         <Problem title="Could not load this call">{call.error?.message}</Problem>
@@ -67,7 +67,7 @@ function CallBody({ id }: { id: number }) {
   return (
     <>
       <DialogHeader className="text-left">
-        <DialogTitle className="font-serif text-xl">
+        <DialogTitle className="text-lg font-semibold tracking-tight">
           Model call #{c.id} <span className="text-muted-foreground">· {c.purpose}</span>
           {c.symbol && <span className="text-muted-foreground"> · {c.symbol}</span>}
         </DialogTitle>
@@ -115,7 +115,7 @@ export function CallLink({ id, label = "model call" }: { id: number; label?: str
     <button
       type="button"
       onClick={() => open(id)}
-      className="num inline-flex items-center gap-1 whitespace-nowrap border-b border-dotted border-foreground/50 text-xs hover:border-solid hover:border-foreground focus-visible:outline-2 focus-visible:outline-offset-2"
+      className="num inline-flex items-center gap-1 rounded-md bg-white/[0.05] px-1.5 py-0.5 text-xs whitespace-nowrap text-link ring-1 ring-white/[0.06] hover:bg-white/[0.09] focus-visible:outline-2 focus-visible:outline-offset-2"
     >
       <FileText className="size-3" aria-hidden />
       {label} #{id}

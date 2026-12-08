@@ -48,24 +48,24 @@ export function Log() {
     (a, t) => ({ calls: a.calls + t.calls, failures: a.failures + t.failures, inputTokens: a.inputTokens + t.inputTokens, outputTokens: a.outputTokens + t.outputTokens, costUsd: a.costUsd + t.costUsd }),
     { calls: 0, failures: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 }
   );
-  const head = "label h-8 px-2 first:pl-0";
+  const head = "h-9 px-2 first:pl-0";
 
   return (
     <>
       <PageHeader kicker="Everything the bot did, and what it cost" title="Log" />
 
       {/* One row of filters; everything below it shows the same slice. */}
-      <div className="rise mb-8 flex flex-wrap items-end gap-x-4 gap-y-3">
+      <div className="rise glass mb-4 flex flex-wrap items-end gap-x-4 gap-y-3 rounded-xl px-4 py-3">
         <div>
           <div className="label mb-1">Period</div>
-          <div className="flex border" role="group" aria-label="Period">
+          <div className="flex gap-0.5 rounded-lg border border-border bg-black/30 p-0.5" role="group" aria-label="Period">
             {RANGES.map((r) => (
               <button
                 key={r.key}
                 type="button"
                 aria-pressed={range === r.key}
                 onClick={() => setRange(r.key)}
-                className={cn("h-9 border-l px-2.5 text-sm whitespace-nowrap first:border-l-0", range === r.key ? "bg-foreground text-background" : "hover:bg-accent")}
+                className={cn("h-7 rounded-md px-2.5 text-[13px] whitespace-nowrap transition-all", range === r.key ? "bg-white/[0.1] text-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]" : "text-muted-foreground hover:text-foreground")}
               >
                 {r.label}
               </button>
@@ -75,7 +75,7 @@ export function Log() {
         <div className="min-w-0">
           <label htmlFor="log-type" className="label mb-1 block">Event type</label>
           <Select value={type} onValueChange={setType}>
-            <SelectTrigger id="log-type" className="num w-52 max-w-full rounded-none text-xs">
+            <SelectTrigger id="log-type" className="num w-52 max-w-full rounded-lg text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -89,7 +89,7 @@ export function Log() {
         <div>
           <label htmlFor="log-level" className="label mb-1 block">Level</label>
           <Select value={level} onValueChange={(v) => setLevel(v as Level | typeof ALL)}>
-            <SelectTrigger id="log-level" className="w-32 rounded-none">
+            <SelectTrigger id="log-level" className="w-32 rounded-lg">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -102,7 +102,7 @@ export function Log() {
         </div>
         <div>
           <label htmlFor="log-symbol" className="label mb-1 block">Symbol</label>
-          <Input id="log-symbol" value={symbolText} onChange={(e) => setSymbolText(e.target.value)} placeholder="any" autoCapitalize="characters" spellCheck={false} className="num w-28 rounded-none uppercase placeholder:normal-case" />
+          <Input id="log-symbol" value={symbolText} onChange={(e) => setSymbolText(e.target.value)} placeholder="any" autoCapitalize="characters" spellCheck={false} className="num w-28 rounded-lg uppercase placeholder:normal-case" />
         </div>
       </div>
 
@@ -112,7 +112,7 @@ export function Log() {
         {totals.data && totals.data.length > 0 && (
           <Table>
             <TableHeader>
-              <TableRow className="border-rule hover:bg-transparent">
+              <TableRow className="hover:bg-transparent">
                 <TableHead className={head}>Model</TableHead>
                 <TableHead className={`${head} text-right`}>Calls</TableHead>
                 <TableHead className={`${head} hidden text-right sm:table-cell`}>Failed</TableHead>

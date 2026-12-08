@@ -16,12 +16,12 @@ const REASONS: Record<NonNullable<Thesis["closeReason"]>, string> = {
 };
 
 function ThesisTable({ theses, kind }: { theses: Thesis[]; kind: "active" | "watching" | "closed" }) {
-  const head = "label h-8 px-2 first:pl-0";
-  const cell = "px-2 py-2.5 first:pl-0";
+  const head = "h-9 px-2 first:pl-4 last:pr-4";
+  const cell = "px-2 py-2.5 first:pl-4 last:pr-4";
   return (
     <Table>
       <TableHeader>
-        <TableRow className="border-rule hover:bg-transparent">
+        <TableRow className="hover:bg-transparent">
           <TableHead className={head}>Symbol</TableHead>
           <TableHead className={`${head} hidden sm:table-cell`}>Horizon</TableHead>
           <TableHead className={`${head} text-right`}>Conf.</TableHead>
@@ -37,7 +37,7 @@ function ThesisTable({ theses, kind }: { theses: Thesis[]; kind: "active" | "wat
         {theses.map((t) => (
           <TableRow key={t.id}>
             <TableCell className={cell}>
-              <Link to={`/theses/${t.id}`} className="font-serif text-lg leading-none font-medium underline decoration-dotted decoration-1 underline-offset-4 hover:decoration-solid">
+              <Link to={`/theses/${t.id}`} className="num text-[15px] font-semibold hover:text-glow">
                 {t.symbol}
               </Link>
               <div className="mt-1 line-clamp-1 max-w-md text-xs text-muted-foreground">{t.current.catalyst}</div>
@@ -57,7 +57,7 @@ function ThesisTable({ theses, kind }: { theses: Thesis[]; kind: "active" | "wat
             {kind === "watching" && <TableCell className={`${cell} num text-right`}>{price(t.current.entryMaxPrice)}</TableCell>}
             {kind === "closed" && (
               <TableCell className={cell}>
-                <Tag tone="muted">{t.closeReason ? REASONS[t.closeReason] : "closed"}</Tag>
+                <Tag tone={t.closeReason === "stop" ? "loss" : "muted"}>{t.closeReason ? REASONS[t.closeReason] : "closed"}</Tag>
               </TableCell>
             )}
             {kind === "closed" && (
@@ -85,18 +85,18 @@ export function Theses() {
   };
   return (
     <>
-      <PageHeader kicker="The bot's memory" title="Theses" />
+      <PageHeader kicker="The bot's memory: one per stock, reviewed every run" title="Theses" />
       {list.isError && <Problem title="Could not load theses">{list.error.message}</Problem>}
       {list.isLoading && <Loading />}
       {list.data && (
         <>
-          <Section title="Active" aside={`${groups.active.length} held`}>
+          <Section flush title="Active" aside={`${groups.active.length} held`}>
             {groups.active.length ? <ThesisTable theses={groups.active} kind="active" /> : <Empty>No position is open.</Empty>}
           </Section>
-          <Section title="Watching" aside={`${groups.watching.length} waiting for an entry`}>
+          <Section flush title="Watching" aside={`${groups.watching.length} waiting for an entry`}>
             {groups.watching.length ? <ThesisTable theses={groups.watching} kind="watching" /> : <Empty>Nothing is being watched.</Empty>}
           </Section>
-          <Section title="Closed" aside={`${groups.closed.length} finished`}>
+          <Section flush title="Closed" aside={`${groups.closed.length} finished`}>
             {groups.closed.length ? <ThesisTable theses={groups.closed} kind="closed" /> : <Empty>No thesis has closed yet.</Empty>}
           </Section>
         </>

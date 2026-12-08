@@ -1,5 +1,5 @@
 import { Link, useParams } from "react-router-dom";
-import { Empty, Figure, Loading, PageHeader, Problem, RunStatusTag, Section, Tag } from "@/components/bits";
+import { Board, Empty, Figure, Loading, PageHeader, Problem, RunStatusTag, Section, Tag } from "@/components/bits";
 import { EventList } from "@/components/EventList";
 import { CallLink } from "@/components/LlmCall";
 import { dateTime, duration } from "@/lib/format";
@@ -47,14 +47,14 @@ export function RunDetail() {
       </PageHeader>
       {run.error && <Problem title="This run stopped with an error">{run.error}</Problem>}
 
-      <div className="rise mb-8 grid grid-cols-3 gap-x-6 gap-y-5 md:grid-cols-6">
+      <Board className="grid-cols-3 md:grid-cols-6">
         <Figure label="Took">{duration(run.startedAt, run.finishedAt)}</Figure>
         <Figure label="News">{num("newsInserted")}</Figure>
         <Figure label="Reviews">{num("reviews")}</Figure>
         <Figure label="Drafts">{num("drafts")}</Figure>
         <Figure label="Orders" hint={Number(s.rejections) > 0 ? `${num("rejections")} rejected by risk` : undefined}>{num("ordersSubmitted")}</Figure>
         <Figure label="Model calls" hint={Number(s.llmFailures) > 0 ? `${num("llmFailures")} failed` : undefined}>{String(llmCalls.length)}</Figure>
-      </div>
+      </Board>
 
       <Section title="Timeline" aside={`${events.length} events, in order`}>
         {events.length ? <EventList events={events} /> : <Empty>This run logged nothing.</Empty>}
@@ -64,9 +64,9 @@ export function RunDetail() {
         {llmCalls.length === 0 ? (
           <Empty>The model was not called in this run.</Empty>
         ) : (
-          <ul className="border-t border-border">
+          <ul>
             {llmCalls.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2">
+              <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2 first:pt-0 last:border-b-0 last:pb-0">
                 <CallLink id={c.id} label={c.purpose} />
                 {c.symbol && <span className="num text-xs font-medium">{c.symbol}</span>}
                 <Tag tone="muted">{c.tier}</Tag>

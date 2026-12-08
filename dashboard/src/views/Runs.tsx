@@ -10,8 +10,8 @@ const n = (summary: Record<string, unknown> | null, key: string): string => (typ
 export function Runs() {
   const runs = trpc.runs.list.useInfiniteQuery({ limit: 40 }, { getNextPageParam: (last) => last.nextCursor ?? undefined, refetchInterval: 30_000 });
   const items = runs.data?.pages.flatMap((p) => p.items) ?? [];
-  const head = "label h-8 px-2 first:pl-0";
-  const count = "num hidden px-2 py-2 text-right md:table-cell";
+  const head = "h-9 px-2 first:pl-4 last:pr-4";
+  const count = "num hidden px-2 py-2 text-right md:table-cell last:pr-4";
   return (
     <>
       <PageHeader kicker="Every time the pipeline ran" title="Runs" />
@@ -19,9 +19,10 @@ export function Runs() {
       {runs.isLoading && <Loading />}
       {runs.data && items.length === 0 && <Empty>No run yet. The first one starts at the next scheduled slot, or from Settings.</Empty>}
       {items.length > 0 && (
+        <div className="rise glass overflow-hidden rounded-xl">
         <Table>
           <TableHeader>
-            <TableRow className="border-rule hover:bg-transparent">
+            <TableRow className="hover:bg-transparent">
               <TableHead className={head}>Run</TableHead>
               <TableHead className={head}>Scheduled</TableHead>
               <TableHead className={head}>Status</TableHead>
@@ -34,8 +35,8 @@ export function Runs() {
           <TableBody>
             {items.map((r) => (
               <TableRow key={r.id}>
-                <TableCell className="px-2 py-2 pl-0 whitespace-nowrap">
-                  <Link to={`/runs/${r.id}`} className="num font-medium underline decoration-dotted underline-offset-2 hover:decoration-solid">#{r.id}</Link>
+                <TableCell className="px-2 py-2 pl-4 whitespace-nowrap">
+                  <Link to={`/runs/${r.id}`} className="num font-semibold hover:text-glow">#{r.id}</Link>
                   <span className="ml-2 text-muted-foreground">{r.kind}</span>
                 </TableCell>
                 <TableCell className="num px-2 py-2 text-xs whitespace-nowrap">{dateTime(r.scheduledFor)}</TableCell>
@@ -56,6 +57,7 @@ export function Runs() {
             ))}
           </TableBody>
         </Table>
+        </div>
       )}
       {runs.hasNextPage && (
         <Button variant="outline" size="sm" className="mt-4" disabled={runs.isFetchingNextPage} onClick={() => runs.fetchNextPage()}>

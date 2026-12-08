@@ -4,10 +4,15 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --radius: 0.25rem;
-  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
-  --font-serif: "Newsreader Variable", Georgia, serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --radius: 10px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -31,91 +36,82 @@
   --color-gain: var(--gain);
   --color-loss: var(--loss);
   --color-warn: var(--warn);
+  --color-glow: var(--glow);
+  --color-glow-2: var(--glow-2);
+  --color-link: var(--link);
+  --color-faint: var(--faint);
   --color-series-bot: var(--series-bot);
   --color-series-spy: var(--series-spy);
 }
 
-/* A desk ledger: warm paper, dark ink, hairline rules. Colour is kept for meaning: gain, loss, warning, and the two chart lines. */
+/*
+ * A dark command surface: near-black with two soft light sources behind it (ember top left, cool blue top right),
+ * frosted panels with a lit top edge, and one ember accent for whatever is active or primary.
+ * Green, red and yellow carry meaning only: up, down, caution. There is one theme.
+ */
 :root {
-  --background: #f5f1e7;
-  --foreground: #1e1c17;
-  --card: #fbf9f3;
-  --card-foreground: #1e1c17;
-  --popover: #fbf9f3;
-  --popover-foreground: #1e1c17;
-  --primary: #1e1c17;
-  --primary-foreground: #f5f1e7;
-  --secondary: #ebe5d6;
-  --secondary-foreground: #1e1c17;
-  --muted: #ebe5d6;
-  --muted-foreground: #6a6456;
-  --accent: #e6dfce;
-  --accent-foreground: #1e1c17;
-  --destructive: #a8281f;
-  --destructive-foreground: #fbf9f3;
-  --border: #d9d1bf;
-  --rule: #1e1c17;
-  --input: #cfc6b2;
-  --ring: #6a6456;
-  --gain: #1c7036;
-  --loss: #a8281f;
-  --warn: #8a5a00;
-  --series-bot: #257de0;
-  --series-spy: #f47230;
+  --background: #0a0a0c;
+  --foreground: #ececf1;
+  --card: #131316;
+  --card-foreground: #ececf1;
+  --popover: #17171b;
+  --popover-foreground: #ececf1;
+  --primary: #ff8a3d;
+  --primary-foreground: #160a02;
+  --secondary: #1c1c21;
+  --secondary-foreground: #ececf1;
+  --muted: #18181c;
+  --muted-foreground: #8e8e99;
+  --faint: #5c5c66;
+  --accent: rgb(255 255 255 / 0.06);
+  --accent-foreground: #ffffff;
+  --destructive: #ff5c6c;
+  --destructive-foreground: #1a0306;
+  --border: rgb(255 255 255 / 0.08);
+  --rule: rgb(255 255 255 / 0.14);
+  --input: rgb(255 255 255 / 0.12);
+  --ring: #ff8a3d;
+  --gain: #34d987;
+  --loss: #ff5c6c;
+  --warn: #f5c84b;
+  --glow: #ff8a3d;
+  --glow-2: #ff4f7b;
+  --link: #8ab4ff;
+  --series-bot: #e07c00;
+  --series-spy: #2f8fe6;
 }
 
-.dark {
-  --background: #101310;
-  --foreground: #ebe7dc;
-  --card: #161a16;
-  --card-foreground: #ebe7dc;
-  --popover: #1b201b;
-  --popover-foreground: #ebe7dc;
-  --primary: #ebe7dc;
-  --primary-foreground: #101310;
-  --secondary: #222822;
-  --secondary-foreground: #ebe7dc;
-  --muted: #1f241f;
-  --muted-foreground: #a09d8f;
-  --accent: #283028;
-  --accent-foreground: #ebe7dc;
-  --destructive: #ee6f65;
-  --destructive-foreground: #101310;
-  --border: #2c332c;
-  --rule: #ebe7dc;
-  --input: #364036;
-  --ring: #a09d8f;
-  --gain: #55c47a;
-  --loss: #ee6f65;
-  --warn: #e0b040;
-  --series-bot: #338ced;
-  --series-spy: #e76624;
-}
-
-/* In the base layer, so border colour utilities still win. */
 @layer base {
   * {
     border-color: var(--border);
   }
+  ::selection {
+    background: rgb(255 138 61 / 0.35);
+    color: #fff;
+  }
 }
 
 html {
-  color-scheme: light;
-}
-html.dark {
   color-scheme: dark;
+  background: var(--background);
 }
 
 body {
+  min-height: 100dvh;
   background-color: var(--background);
+  /* Two light sources and a faint dot grid, fixed so they stay put while the page scrolls. */
+  background-image:
+    radial-gradient(60rem 36rem at -8% -12%, rgb(255 138 61 / 0.13), transparent 60%),
+    radial-gradient(52rem 32rem at 108% -6%, rgb(80 120 255 / 0.11), transparent 60%),
+    radial-gradient(rgb(255 255 255 / 0.035) 1px, transparent 1px);
+  background-size: auto, auto, 22px 22px;
+  background-attachment: fixed;
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  /* Faint horizontal ruling, like ledger paper. */
-  background-image: linear-gradient(to bottom, transparent 31px, color-mix(in srgb, var(--border) 45%, transparent) 32px);
-  background-size: 100% 32px;
+  font-feature-settings: "ss01", "cv11";
 }
 
 /* Every figure lines up in columns. */
@@ -127,30 +123,121 @@ body {
 
 /* Column headings and small labels. */
 .label {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.12em;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted-foreground);
 }
 
+/* Running text: rationales, lessons, headlines. */
 .prose-serif {
-  font-family: var(--font-serif);
-  font-size: 16px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.6;
+  color: rgb(236 236 241 / 0.9);
 }
 
+/* A frosted panel with a lit top edge. */
+.glass {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.015) 40%),
+    rgb(19 19 22 / 0.72);
+  border: 1px solid var(--border);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 1px 2px rgb(0 0 0 / 0.4),
+    0 12px 32px -12px rgb(0 0 0 / 0.6);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+
+/* The accent gradient, for the active thing and the primary action. */
+.ember {
+  background: linear-gradient(135deg, var(--glow), var(--glow-2));
+  color: #1a0904;
+  box-shadow:
+    0 0 0 1px rgb(255 138 61 / 0.4),
+    0 6px 20px -6px rgb(255 100 80 / 0.55);
+}
+.ember-text {
+  background: linear-gradient(135deg, #ffb27a, var(--glow) 45%, var(--glow-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* A small keyboard key. */
+.kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 5px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.09), rgb(255 255 255 / 0.03));
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.4);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* A status light with a soft halo. */
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent), 0 0 10px currentColor;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+.dot-live {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+/* Panels arrive with a short fade and lift, one after another. */
 @keyframes rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
+    filter: blur(4px);
   }
 }
 .rise {
-  animation: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
+.rise:nth-child(2) {
+  animation-delay: 50ms;
+}
+.rise:nth-child(3) {
+  animation-delay: 100ms;
+}
+.rise:nth-child(4) {
+  animation-delay: 150ms;
+}
+.rise:nth-child(n + 5) {
+  animation-delay: 200ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .rise {
+  .rise,
+  .dot-live {
     animation: none;
   }
+}
+
+/* Thin, quiet scrollbars. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+}
+
+/* The bot's line glows faintly in its own colour. */
+.line-glow path {
+  filter: drop-shadow(0 0 5px rgb(224 124 0 / 0.55));
 }

@@ -49,7 +49,7 @@ export function Settings() {
 
       {!c && config.isLoading && <Loading />}
       {c && (
-        <div className="grid gap-x-12 md:grid-cols-2">
+        <div className="grid gap-x-4 md:grid-cols-2">
           <Section title="Runtime">
             <dl>
               <Row k="Broker">{c.alpaca.baseUrl.replace("https://", "")}</Row>

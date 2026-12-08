@@ -13,11 +13,11 @@ const hasData = (data: unknown): boolean => data !== null && typeof data === "ob
 /** The audit trail as ruled lines: when, what kind, which stock, what happened, and the raw data behind it. */
 export function EventList({ events, showRun = false, showDate = false }: { events: Event[]; showRun?: boolean; showDate?: boolean }) {
   return (
-    <ol className="border-t border-border">
+    <ol>
       {events.map((e) => {
         const callId = callIdOf(e.data);
         return (
-          <li key={e.id} className="grid grid-cols-[auto_1fr] gap-x-3 border-b border-border py-2 sm:grid-cols-[7.5rem_1fr]">
+          <li key={e.id} className="grid grid-cols-[auto_1fr] gap-x-3 border-b border-border py-2 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[7.5rem_1fr]">
             <div className="num pt-px text-xs whitespace-nowrap text-muted-foreground">
               {showDate && <span className="mr-1.5 hidden sm:inline">{day(e.ts)}</span>}
               {clock(e.ts)}
@@ -25,7 +25,7 @@ export function EventList({ events, showRun = false, showDate = false }: { event
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <LevelMark level={e.level} />
-                <span className="num text-xs font-medium">{e.type}</span>
+                <span className="num text-xs font-medium text-[#ffb27a]">{e.type}</span>
                 {e.symbol &&
                   (e.thesisId ? (
                     <Link to={`/theses/${e.thesisId}`} className="num text-xs font-medium underline decoration-dotted underline-offset-2 hover:decoration-solid">
@@ -44,8 +44,8 @@ export function EventList({ events, showRun = false, showDate = false }: { event
               <p className="mt-0.5 break-words">{e.message}</p>
               {hasData(e.data) && (
                 <details className="mt-1">
-                  <summary className="label cursor-pointer select-none hover:text-foreground">data</summary>
-                  <pre className="num mt-1 max-h-72 overflow-auto border bg-muted/50 p-2 text-xs break-words whitespace-pre-wrap">{JSON.stringify(e.data, null, 2)}</pre>
+                  <summary className="cursor-pointer text-xs text-muted-foreground select-none hover:text-foreground">data</summary>
+                  <pre className="num mt-1 max-h-72 overflow-auto rounded-lg border bg-black/40 p-2.5 text-xs break-words whitespace-pre-wrap text-foreground/85">{JSON.stringify(e.data, null, 2)}</pre>
                 </details>
               )}
             </div>

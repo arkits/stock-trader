@@ -20,7 +20,7 @@ function Tip({ active, payload }: { active?: boolean; payload?: Array<{ payload:
   const row = payload?.[0]?.payload;
   if (!active || !row) return null;
   return (
-    <div className="border border-foreground/30 bg-popover px-3 py-2 text-xs shadow-md">
+    <div className="glass rounded-lg px-3 py-2 text-xs">
       <div className="num mb-1.5 text-muted-foreground">
         {day(row.ts)} {clock(row.ts)}
       </div>
@@ -75,7 +75,7 @@ export function ReturnChart({ series }: { series: Point[] }) {
         </span>
         <span>Percent change since {day(data[0]!.ts)}</span>
       </figcaption>
-      <div className="h-64 w-full sm:h-72" role="img" aria-label={`Bot ${pct(last.botPct)} against SPY ${pct(data[lastSpy]!.spyPct)} since ${day(data[0]!.ts)}`}>
+      <div className="h-72 w-full sm:h-80" role="img" aria-label={`Bot ${pct(last.botPct)} against SPY ${pct(data[lastSpy]!.spyPct)} since ${day(data[0]!.ts)}`}>
         <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 640, height: 280 }}>
           <LineChart data={data} margin={{ top: 16, right: 84, bottom: 0, left: 0 }}>
             <CartesianGrid vertical={false} stroke="var(--border)" />
@@ -91,17 +91,17 @@ export function ReturnChart({ series }: { series: Point[] }) {
               activeDot={{ r: 4, stroke: "var(--card)", strokeWidth: 2 }} label={endLabel("SPY", lastSpy, !botAbove)}
             />
             <Line
-              dataKey="botPct" stroke="var(--series-bot)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dot={false} isAnimationActive={false}
+              className="line-glow" dataKey="botPct" stroke="var(--series-bot)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dot={false} isAnimationActive={false}
               activeDot={{ r: 4, stroke: "var(--card)", strokeWidth: 2 }} label={endLabel("Bot", data.length - 1, botAbove)}
             />
           </LineChart>
         </ResponsiveContainer>
       </div>
       <details className="mt-2">
-        <summary className="label cursor-pointer select-none hover:text-foreground">Daily closes as a table</summary>
+        <summary className="cursor-pointer text-xs text-muted-foreground select-none hover:text-foreground">Daily closes as a table</summary>
         <table className="num mt-2 w-full max-w-sm text-xs">
           <thead>
-            <tr className="border-b border-rule text-left">
+            <tr className="border-b border-border text-left text-muted-foreground">
               <th className="py-1 font-medium">Day</th>
               <th className="py-1 text-right font-medium">Bot</th>
               <th className="py-1 text-right font-medium">SPY</th>

@@ -1,6 +1,6 @@
 import { Link, useParams } from "react-router-dom";
 import { ExternalLink } from "lucide-react";
-import { Delta, Empty, Figure, Loading, PageHeader, Problem, Section, Tag } from "@/components/bits";
+import { Board, Delta, Empty, Figure, Loading, PageHeader, Problem, Section, Tag } from "@/components/bits";
 import { CallLink } from "@/components/LlmCall";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { dateTime, price, tradeReturn } from "@/lib/format";
@@ -56,14 +56,14 @@ export function ThesisDetail() {
             <Link to="/theses" className="hover:text-foreground">← Theses</Link> · #{thesis.id} · opened {dateTime(thesis.createdAt)}
           </>
         }
-        title={thesis.symbol}
+        title={<span className="num">{thesis.symbol}</span>}
       >
-        <Tag tone={thesis.status === "active" ? "gain" : thesis.status === "watching" ? "plain" : "muted"}>{thesis.status}</Tag>
+        <Tag tone={thesis.status === "active" ? "gain" : thesis.status === "watching" ? "accent" : "muted"}>{thesis.status}</Tag>
         <Tag tone="muted">{c.horizon}</Tag>
         {thesis.closeReason && <Tag tone="muted">{thesis.closeReason.replace("_", " ")}</Tag>}
       </PageHeader>
 
-      <div className="rise mb-8 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 md:grid-cols-6">
+      <Board className="grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
         <Figure label="Confidence">{c.confidence.toFixed(2)}</Figure>
         <Figure label="Buy below">{price(c.entryMaxPrice)}</Figure>
         <Figure label="Target">{price(c.targetPrice)}</Figure>
@@ -80,12 +80,12 @@ export function ThesisDetail() {
         ) : (
           <Figure label="Shares" hint={thesis.adds ? "one add used" : undefined}>{thesis.qty}</Figure>
         )}
-      </div>
+      </Board>
 
       {lesson && (
         <Section title="Post-mortem" aside={`${lesson.outcome.replace("_", " ")} · written ${dateTime(lesson.createdAt)}`}>
-          <div className="border-l-2 border-rule pl-4">
-            <p className="prose-serif text-lg text-pretty">{lesson.lesson}</p>
+          <div className="border-l-2 border-glow/60 pl-4">
+            <p className="prose-serif text-[15px] font-medium text-pretty">{lesson.lesson}</p>
             <dl className="mt-4 grid gap-x-8 gap-y-3 sm:grid-cols-2">
               <div>
                 <dt className="label">Expected</dt>
@@ -121,7 +121,7 @@ export function ThesisDetail() {
             <div className="label mb-1">Wrong if</div>
             <ul className="space-y-1.5">
               {c.invalidation.map((line) => (
-                <li key={line} className="border-l-2 border-loss/60 pl-2.5 text-pretty">{line}</li>
+                <li key={line} className="rounded-md border border-loss/20 bg-loss/[0.06] px-2.5 py-1.5 text-[13px] text-pretty">{line}</li>
               ))}
             </ul>
           </div>
@@ -132,9 +132,9 @@ export function ThesisDetail() {
         {reviews.length === 0 ? (
           <Empty>Not reviewed yet. Every run reviews every open thesis.</Empty>
         ) : (
-          <ol className="border-t border-border">
+          <ol>
             {reviews.map((r) => (
-              <li key={r.id} className="grid gap-x-4 gap-y-1 border-b border-border py-3 sm:grid-cols-[8.5rem_1fr]">
+              <li key={r.id} className="grid gap-x-4 gap-y-1 border-b border-border py-3 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[8.5rem_1fr]">
                 <div className="num text-xs text-muted-foreground">
                   <div>{dateTime(r.ts)}</div>
                   <div className="mt-0.5">at {price(r.price)}</div>
@@ -158,12 +158,12 @@ export function ThesisDetail() {
       </Section>
 
       <Section title="Version history" aside={`${versions.length} ${versions.length === 1 ? "version" : "versions"}`}>
-        <ol className="border-t border-border">
+        <ol>
           {[...versions].reverse().map((v) => {
             const prev = versions.find((p) => p.version === v.version - 1);
             const changed = prev ? changedFields(prev, v) : [];
             return (
-              <li key={v.id} className="grid gap-x-4 gap-y-1 border-b border-border py-3 sm:grid-cols-[8.5rem_1fr]">
+              <li key={v.id} className="grid gap-x-4 gap-y-1 border-b border-border py-3 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[8.5rem_1fr]">
                 <div className="num text-xs text-muted-foreground">
                   <div className="text-sm font-medium text-foreground">v{v.version}</div>
                   <div>{dateTime(v.createdAt)}</div>
@@ -198,10 +198,10 @@ export function ThesisDetail() {
         {news.length === 0 ? (
           <Empty>No headline is linked. A position found at the broker is adopted without one.</Empty>
         ) : (
-          <ul className="border-t border-border">
+          <ul>
             {news.map((n) => (
-              <li key={n.id} className="border-b border-border py-2.5">
-                <a href={n.url} target="_blank" rel="noreferrer" className="font-serif text-[17px] leading-snug underline decoration-dotted decoration-1 underline-offset-4 hover:decoration-solid">
+              <li key={n.id} className="border-b border-border py-2.5 first:pt-0 last:border-b-0 last:pb-0">
+                <a href={n.url} target="_blank" rel="noreferrer" className="text-[14px] leading-snug font-medium hover:text-link">
                   {n.headline} <ExternalLink className="inline size-3 align-baseline text-muted-foreground" aria-hidden />
                 </a>
                 {n.summary && <p className="mt-0.5 line-clamp-2 text-muted-foreground">{n.summary}</p>}
@@ -218,9 +218,9 @@ export function ThesisDetail() {
         ) : (
           <Table>
             <TableHeader>
-              <TableRow className="border-rule hover:bg-transparent">
+              <TableRow className="hover:bg-transparent">
                 {["Sent", "Role", "Order", "Status", "Filled"].map((h, i) => (
-                  <TableHead key={h} className={`label h-8 px-2 first:pl-0 ${i === 4 ? "text-right" : ""}`}>{h}</TableHead>
+                  <TableHead key={h} className={`h-9 px-2 first:pl-0 ${i === 4 ? "text-right" : ""}`}>{h}</TableHead>
                 ))}
               </TableRow>
             </TableHeader>
