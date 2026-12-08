@@ -20,3 +20,14 @@ test("tradingDaysBetween counts sessions that opened after from and at or before
   expect(tradingDaysBetween(cal, "2026-12-08T15:00:00.000Z", "2026-12-08T20:00:00.000Z")).toBe(0);
   expect(tradingDaysBetween(cal, "2026-12-03T00:00:00.000Z", "2026-12-08T14:30:00.000Z")).toBe(3);
 });
+
+import { isRegularHours } from "./time";
+
+test("isRegularHours is 09:30 to 16:00 New York on weekdays", () => {
+  expect(isRegularHours(new Date("2026-12-08T14:30:00Z"))).toBe(true);
+  expect(isRegularHours(new Date("2026-12-08T20:59:59Z"))).toBe(true);
+  expect(isRegularHours(new Date("2026-12-08T14:29:59Z"))).toBe(false);
+  expect(isRegularHours(new Date("2026-12-08T21:00:00Z"))).toBe(false);
+  expect(isRegularHours(new Date("2026-07-08T13:30:00Z"))).toBe(true); // summer time
+  expect(isRegularHours(new Date("2026-12-05T15:00:00Z"))).toBe(false); // Saturday
+});

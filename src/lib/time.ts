@@ -40,3 +40,14 @@ export function tradingDaysBetween(calendar: CalendarDay[], fromIso: string, toI
     return open > from && open <= to;
   }).length;
 }
+
+const clockFmt = new Intl.DateTimeFormat("en-US", { timeZone: ET, hourCycle: "h23", weekday: "short", hour: "2-digit", minute: "2-digit" });
+
+/** True from 09:30 up to (not including) 16:00 New York time on a weekday. Holidays are not known here. */
+export function isRegularHours(d: Date): boolean {
+  const p: Record<string, string> = {};
+  for (const part of clockFmt.formatToParts(d)) p[part.type] = part.value;
+  if (p.weekday === "Sat" || p.weekday === "Sun") return false;
+  const minutes = Number(p.hour) * 60 + Number(p.minute);
+  return minutes >= 9 * 60 + 30 && minutes < 16 * 60;
+}
