@@ -1,7 +1,13 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --radius: 0.625rem;
+  --radius: 0.25rem;
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-serif: "Newsreader Variable", Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -19,61 +25,132 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
+  --color-rule: var(--rule);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-gain: var(--gain);
+  --color-loss: var(--loss);
+  --color-warn: var(--warn);
+  --color-series-bot: var(--series-bot);
+  --color-series-spy: var(--series-spy);
 }
 
+/* A desk ledger: warm paper, dark ink, hairline rules. Colour is kept for meaning: gain, loss, warning, and the two chart lines. */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --background: #f5f1e7;
+  --foreground: #1e1c17;
+  --card: #fbf9f3;
+  --card-foreground: #1e1c17;
+  --popover: #fbf9f3;
+  --popover-foreground: #1e1c17;
+  --primary: #1e1c17;
+  --primary-foreground: #f5f1e7;
+  --secondary: #ebe5d6;
+  --secondary-foreground: #1e1c17;
+  --muted: #ebe5d6;
+  --muted-foreground: #6a6456;
+  --accent: #e6dfce;
+  --accent-foreground: #1e1c17;
+  --destructive: #a8281f;
+  --destructive-foreground: #fbf9f3;
+  --border: #d9d1bf;
+  --rule: #1e1c17;
+  --input: #cfc6b2;
+  --ring: #6a6456;
+  --gain: #1c7036;
+  --loss: #a8281f;
+  --warn: #8a5a00;
+  --series-bot: #257de0;
+  --series-spy: #f47230;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.269 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.371 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(100% 0 0 / 10%);
-  --input: oklch(100% 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --background: #101310;
+  --foreground: #ebe7dc;
+  --card: #161a16;
+  --card-foreground: #ebe7dc;
+  --popover: #1b201b;
+  --popover-foreground: #ebe7dc;
+  --primary: #ebe7dc;
+  --primary-foreground: #101310;
+  --secondary: #222822;
+  --secondary-foreground: #ebe7dc;
+  --muted: #1f241f;
+  --muted-foreground: #a09d8f;
+  --accent: #283028;
+  --accent-foreground: #ebe7dc;
+  --destructive: #ee6f65;
+  --destructive-foreground: #101310;
+  --border: #2c332c;
+  --rule: #ebe7dc;
+  --input: #364036;
+  --ring: #a09d8f;
+  --gain: #55c47a;
+  --loss: #ee6f65;
+  --warn: #e0b040;
+  --series-bot: #338ced;
+  --series-spy: #e76624;
+}
+
+/* In the base layer, so border colour utilities still win. */
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+}
+
+html {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
 }
 
 body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: "Figtree", system-ui, sans-serif;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  /* Faint horizontal ruling, like ledger paper. */
+  background-image: linear-gradient(to bottom, transparent 31px, color-mix(in srgb, var(--border) 45%, transparent) 32px);
+  background-size: 100% 32px;
 }
 
-.font-mono-numeric {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+/* Every figure lines up in columns. */
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* Column headings and small labels. */
+.label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.prose-serif {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.rise {
+  animation: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rise {
+    animation: none;
+  }
 }
