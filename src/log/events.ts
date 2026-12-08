@@ -23,7 +23,8 @@ export function createEventLog(
   opts: { now?: Now; out?: (line: string) => void } = {}
 ): EventLog {
   const now = opts.now ?? (() => new Date());
-  const out = opts.out ?? ((line: string) => console.log(line));
+  // Tests exercise the log through the database; the stdout copy is for `dokku logs`.
+  const out = opts.out ?? (process.env.NODE_ENV === "test" ? () => {} : (line: string) => console.log(line));
   let seq = 0;
   return {
     emit(e) {
