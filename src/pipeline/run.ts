@@ -13,9 +13,11 @@ import { type EventLog, type Now, createEventLog } from "../log/events";
 import { evaluate } from "../risk/engine";
 import type { RunHandler } from "../scheduler/runner";
 import { mergeIntents, ruleIntents } from "../thesis/rules";
+import { writePostmortems } from "../thesis/postmortem";
 import { getThesis, lastReviews, listOpenTheses } from "../thesis/store";
 import { discover } from "./discovery";
 import { ingestNews } from "./news";
+import { dailySummary } from "./postclose";
 import { reconcile } from "./reconcile";
 import { buildSnapshots } from "./signals";
 import { createUniverse } from "./universe";
@@ -34,10 +36,13 @@ export type AppDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-/** Called near the end of a run, after trading. The post-close work (post-mortems, daily summary) plugs in here. */
-export type AfterTrading = (a: { runId: number; log: EventLog; ctx: RunContext }) => Promise<void>;
-
 const DAY_MS = 86_400_000;
+/**
+ * How far back the post-close run looks for closed theses with no lesson. Wider than one session on purpose: a thesis can
+ * close before the open (a watch that expired in the pre-market run), and a post-mortem whose model call failed is retried
+ * on the following days.
+ */
+const POSTMORTEM_LOOKBACK_DAYS = 7;
 
 /** Kill switch and dry run win over everything: under either, not even a stop order is sent. */
 function tradeGate(deps: AppDeps, canTrade: boolean, marketOpen: boolean): TradeGate {
@@ -48,10 +53,11 @@ function tradeGate(deps: AppDeps, canTrade: boolean, marketOpen: boolean): Trade
 }
 
 /**
- * One run of the fixed pipeline: preflight → reconcile → news → signals → discovery → decide → risk → execute → wrap-up.
+ * One run of the fixed pipeline: preflight → reconcile → news → signals → discovery → decide → risk → execute → wrap-up,
+ * and after the close the post-mortems and the daily summary.
  * Any broker outage throws and fails the run; the next run's reconcile repairs whatever was left half-done.
  */
-export function createRunHandler(deps: AppDeps, afterTrading?: AfterTrading): RunHandler {
+export function createRunHandler(deps: AppDeps): RunHandler {
   const { db, config } = deps;
   const universe = createUniverse(deps.trading, deps.now);
 
@@ -176,9 +182,6 @@ export function createRunHandler(deps: AppDeps, afterTrading?: AfterTrading): Ru
     }
     for (const intent of buys) await handle(intent);
 
-    // The post-close work, when this handler was built with it.
-    if (afterTrading) await afterTrading({ runId, log, ctx });
-
     // 8. Wrap-up.
     const [endAccount, endPositions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
     const invested = endPositions.reduce((sum, p) => sum + p.marketValue, 0);
@@ -191,7 +194,17 @@ export function createRunHandler(deps: AppDeps, afterTrading?: AfterTrading): Ru
       setSetting(db, "benchmark_equity", String(endAccount.equity));
     }
 
-    // 9. Summary.
+    // 9. After the close: a lesson from each trade that ended, then the day's summary.
+    if (slot.kind === "postclose") {
+      const since = new Date(now.getTime() - POSTMORTEM_LOOKBACK_DAYS * DAY_MS).toISOString();
+      await writePostmortems({ db, llm: deps.llm, log, now: deps.now }, runId, since);
+      await dailySummary(
+        { db, alerts: deps.alerts, log, now: deps.now },
+        { account: endAccount, positions: endPositions, sessionOpenIso: sessionOpen, spyPrice: market.spyPrice }
+      );
+    }
+
+    // 10. Summary.
     const emitted = db.select({ type: events.type, level: events.level }).from(events).where(eq(events.runId, runId)).all();
     const countOf = (...types: string[]) => emitted.filter((e) => types.includes(e.type)).length;
     const summary = {

@@ -56,6 +56,13 @@ export const ReviewSchema = z.object({
     .nullable(),
 });
 
+export const PostmortemSchema = z.object({
+  expected: z.string(),
+  happened: z.string(),
+  lesson: z.string(),
+});
+
 export type Triage = z.infer<typeof TriageSchema>;
 export type Draft = z.infer<typeof DraftSchema>;
 export type Review = z.infer<typeof ReviewSchema>;
+export type Postmortem = z.infer<typeof PostmortemSchema>;

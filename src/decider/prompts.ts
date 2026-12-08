@@ -54,6 +54,16 @@ Do not churn. With no new information and a small move, keep with action none is
 If run.canTrade is false (before the open or after the close) actions are recorded but not executed. Give your honest view anyway.
 The lessons are post-mortems from this bot's earlier trades. Apply them.`;
 
+const POSTMORTEM_TASK = `Task: post-mortem. This thesis is closed. Compare what it expected with what happened and write the lesson.
+
+- expected: what the thesis said would happen, in one sentence.
+- happened: what actually happened to the stock and to the position, in one or two sentences. Use the measured result and the review history, not a guess.
+- lesson: one or two sentences the bot can apply to future trades. Make it specific and checkable ("a guidance raise that fades by the close on heavy volume is not worth holding overnight"), not a platitude ("be careful with earnings"). If the outcome was mostly luck or market drift, say that instead of inventing a lesson.
+
+closeReason says how it ended: stop (the broker stop filled), thesis_exit (a review chose to sell), invalidated (a review retired the thesis), expired (never entered and timed out, or past its review date), intraday_close (sold at the last tick of the day), manual (the position was closed outside the bot).
+An outcome of not_entered means the bot watched and never bought. The lesson is then about the selection or the entry terms: was the idea wrong, or was the entry price too tight for a move that happened anyway?
+Your lesson is shown to future thesis drafts and reviews.`;
+
 const SUMMARY_LIMIT = 400;
 
 /** Numbers are rounded so prompts stay readable and small; nothing downstream reads them back. */
@@ -183,6 +193,42 @@ export function reviewPrompt(a: {
       position: a.position,
       market: a.market,
       lessons: lessonsForPrompt(a.lessons),
+    }),
+  };
+}
+
+export type PostmortemResult = {
+  outcome: Lesson["outcome"];
+  returnPct: number | null;
+  vsSpyPct: number | null;
+  holdingDays: number | null;
+};
+
+export function postmortemPrompt(a: { now: Date; thesis: Thesis; versions: number; reviews: (ReviewRecord & { ts: string })[]; result: PostmortemResult }): Prompt {
+  const { thesis } = a;
+  return {
+    system: `${GROUND_RULES}\n\n${POSTMORTEM_TASK}`,
+    user: stringify({
+      now: a.now.toISOString(),
+      thesis: {
+        symbol: thesis.symbol,
+        createdAt: thesis.createdAt,
+        closedAt: thesis.closedAt,
+        closeReason: thesis.closeReason,
+        versions: a.versions,
+        ...thesis.current,
+        catalystPrice: thesis.catalystPrice,
+        enteredAt: thesis.enteredAt,
+        entryPrice: thesis.entryPrice,
+        entryStopPrice: thesis.entryStopPrice,
+        exitPrice: thesis.exitPrice,
+        addsUsed: thesis.adds,
+      },
+      result: a.result,
+      // Oldest first, so the history reads in the order it happened.
+      reviews: [...a.reviews].reverse().map((r) => ({
+        ts: r.ts, price: r.price, verdict: r.verdict, action: r.action, whatChanged: r.whatChanged, reason: r.reason, confidence: r.confidence,
+      })),
     }),
   };
 }

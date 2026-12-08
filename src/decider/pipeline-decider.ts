@@ -1,4 +1,5 @@
 import type { Db } from "../db";
+import { mapPool } from "../lib/pool";
 import { type Llm, LlmError } from "../llm/types";
 import type { EventLog } from "../log/events";
 import { headlineCounts, newsForSymbolSince } from "../pipeline/news";
@@ -9,20 +10,6 @@ import { DraftSchema, type Review, ReviewSchema } from "./schemas";
 import type { Candidate, Decider, Intent, RunContext } from "./types";
 
 const clamp01 = (n: number): number => Math.min(1, Math.max(0, n));
-
-/** Runs `fn` over `items` with at most `limit` in flight. Results keep the order of `items`. */
-async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
-  return results;
-}
 
 /**
  * The revision fields worth applying. Nulls mean "unchanged". Values that cannot be right are left out and named:

@@ -3,7 +3,7 @@ import { createApp, type AppDeps } from "../app";
 import { createFakeAlpaca } from "../alpaca/fake";
 import { AlpacaError, type NewsItem } from "../alpaca/types";
 import { openDb } from "../db";
-import { equitySnapshots, orders, runs } from "../db/schema";
+import { equitySnapshots, lessons, orders, runs } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
 import type { Decider, Intent } from "../decider/types";
 import { createFakeLlm } from "../llm/fake";
@@ -11,7 +11,7 @@ import { LlmError, type LlmRequest } from "../llm/types";
 import type { RunOutcome } from "../scheduler/runner";
 import type { Slot } from "../scheduler/schedule";
 import { TEST_FIELDS, TEST_SESSION, dailyHistory, eventsOf, testConfig } from "../testing";
-import { createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered } from "../thesis/store";
+import { closeThesis, createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered } from "../thesis/store";
 import { createRunHandler } from "./run";
 
 const keep = { verdict: "keep", action: "none", trimFraction: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
@@ -36,8 +36,8 @@ function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["decid
   });
   const clock = { t: new Date("2026-12-08T15:00:05.000Z") };
   fake.state.clock.now = clock.t.toISOString();
-  const answers: { triage: unknown; drafts: Record<string, unknown>; reviews: Record<string, unknown> } = {
-    triage: null, drafts: {}, reviews: {},
+  const answers: { triage: unknown; drafts: Record<string, unknown>; reviews: Record<string, unknown>; postmortem: unknown } = {
+    triage: null, drafts: {}, reviews: {}, postmortem: { expected: "A re-rating", happened: "It ran to the target", lesson: "Guidance raises follow through." },
   };
   const llm = createFakeLlm((req: LlmRequest<unknown>) => {
     const answer =
@@ -48,6 +48,7 @@ function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["decid
             })),
           })
         : req.purpose === "thesis.draft" ? (answers.drafts[req.symbol!] ?? draft())
+        : req.purpose === "postmortem" ? answers.postmortem
         : (answers.reviews[req.symbol!] ?? keep);
     if (answer instanceof Error) throw answer;
     return answer;
@@ -322,4 +323,44 @@ test("a postclose run skips discovery", async () => {
   const outcome = await s.tick({ kind: "postclose", canTrade: false });
   expect(s.llm.calls).toEqual([]);
   expect(outcome.summary).toMatchObject({ newsInserted: 1, candidates: 0 });
+});
+
+/** A trade opened and closed during the test session, plus one that expired before the open. */
+function closedTrades(s: ReturnType<typeof setup>) {
+  const at = (hhmm: string) => new Date(`2026-12-08T${hhmm}:00.000Z`);
+  const traded = createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: at("14:40") });
+  markEntered(s.db, traded.id, { price: 100, qty: 10, now: at("14:40") });
+  closeThesis(s.db, traded.id, "thesis_exit", { exitPrice: 104, now: at("14:50") });
+  const expired = createThesis(s.db, { symbol: "ABC", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: new Date("2026-12-03T15:00:00.000Z") });
+  closeThesis(s.db, expired.id, "expired", { exitPrice: null, now: at("14:00") });
+  s.fake.state.clock.isOpen = false;
+}
+const lessonRows = (s: ReturnType<typeof setup>) => s.db.select().from(lessons).orderBy(lessons.id).all().map((l) => [l.symbol, l.outcome, l.returnPct]);
+
+test("a postclose run writes a post-mortem for each thesis closed without one and sends the daily summary", async () => {
+  const s = setup();
+  closedTrades(s);
+  const outcome = await s.tick({ kind: "postclose", canTrade: false });
+  expect(s.llm.calls.map((c) => [c.purpose, c.symbol])).toEqual([["postmortem", "XYZ"], ["postmortem", "ABC"]]);
+  expect(lessonRows(s)).toEqual([["XYZ", "win", 4], ["ABC", "not_entered", null]]);
+  expect(s.alerts.filter((a) => a.startsWith("Daily summary"))).toEqual(["Daily summary: +0.00%"]);
+  expect(outcome).toMatchObject({ status: "ok", summary: { llmFailures: 0 } });
+});
+
+test("a failed post-mortem counts as an llm failure and the summary still goes out", async () => {
+  const s = setup();
+  closedTrades(s);
+  s.answers.postmortem = new LlmError("timeout", "slow");
+  const outcome = await s.tick({ kind: "postclose", canTrade: false });
+  expect(lessonRows(s)).toEqual([]);
+  expect(s.alerts.filter((a) => a.startsWith("Daily summary")).length).toBe(1);
+  expect(outcome).toMatchObject({ status: "ok", summary: { llmFailures: 2 } });
+});
+
+test("a tick writes no post-mortem and sends no daily summary", async () => {
+  const s = setup();
+  closedTrades(s);
+  await s.tick();
+  expect(s.llm.calls).toEqual([]);
+  expect(s.alerts.filter((a) => a.startsWith("Daily summary"))).toEqual([]);
 });
