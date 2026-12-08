@@ -92,6 +92,8 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     // Stamped with the run's start, like the reviews are: an item stored a few seconds into this run must not look
     // newer than this run's own review, or the next review would be shown it a second time.
     const newItems = await ingestNews({ db, news: deps.news, universe, log, now: () => now }, runId);
+    const names = await universe.names();
+    const companyOf = (symbol: string): string | null => names.get(symbol) ?? null;
 
     // 4. Signals for every open thesis.
     const openTheses = listOpenTheses(db);
@@ -105,14 +107,14 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     const candidates =
       slot.kind === "postclose"
         ? []
-        : await discover({ db, llm: deps.llm, log, marketData: deps.marketData, config, now: deps.now }, { runId, newItems, session, market });
+        : await discover({ db, llm: deps.llm, log, marketData: deps.marketData, config, now: deps.now }, { runId, newItems, session, market, companyOf });
 
     // 6. Decide.
     const calendar = await deps.trading.getCalendar(etDate(new Date(now.getTime() - 14 * DAY_MS)), etDate(now));
     const tradingDaysSince = (iso: string) => tradingDaysBetween(calendar, iso, now.toISOString());
     let positions = await deps.trading.getPositions();
     const ctx: RunContext = {
-      runId, slot, now, session, account, positions, openTheses, candidates, snapshots, market, tradingDaysSince,
+      runId, slot, now, session, account, positions, openTheses, candidates, snapshots, market, tradingDaysSince, companyOf,
     };
     const proposed = await deps.deciderFor(log).decide(ctx);
     const intents = mergeIntents(proposed, ruleIntents(ctx, db, log, { watchTtlTradingDays: config.risk.watchTtlTradingDays }));

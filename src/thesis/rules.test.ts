@@ -14,7 +14,7 @@ function setup(isLastTick: boolean, daysOpen = 0) {
   const ctx = (): RunContext => ({
     runId: 1, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick }, now, session: TEST_SESSION,
     account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions: [],
-    openTheses: listOpenTheses(db), candidates: [], snapshots: {}, market: NO_MARKET, tradingDaysSince: () => daysOpen,
+    openTheses: listOpenTheses(db), candidates: [], snapshots: {}, market: NO_MARKET, tradingDaysSince: () => daysOpen, companyOf: () => null,
   });
   const add = (symbol: string, horizon: "intraday" | "days", active: boolean) => {
     const t = createThesis(db, { symbol, fields: { ...TEST_FIELDS, horizon }, runId: 1, catalystPrice: 100, now });

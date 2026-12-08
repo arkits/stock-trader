@@ -25,6 +25,8 @@ export type Config = {
   dataDir: string;
   port: number;
   loopIntervalMinutes: number;
+  /** Minutes added to every tick time, to land just after the news feed's bursts. Below the loop interval. */
+  tickOffsetMinutes: number;
   dryRun: boolean;
   llm: {
     provider: ProviderName;
@@ -92,6 +94,7 @@ const EnvSchema = z.object({
   DATA_DIR: str,
   PORT: str,
   LOOP_INTERVAL_MINUTES: str,
+  TICK_OFFSET_MINUTES: str,
   DRY_RUN: str,
   LLM_PROVIDER: provider,
   LLM_FALLBACK_PROVIDER: provider,
@@ -119,6 +122,12 @@ function positiveNumber(value: string | undefined, fallback: number, name: strin
   if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid env ${name}: expected a positive number, got "${value}"`);
   return n;
 }
+
+/**
+ * Alpaca's news feed (fiscal.ai) publishes in bursts at :01-:05 and :31-:35. With the default 15-minute loop, an offset
+ * of 6 puts ticks at :06, :21, :36 and :51, so two of every four ticks see headlines a few minutes old instead of 14.
+ */
+const DEFAULT_TICK_OFFSET_MIN = 6;
 
 const toUpperSnake = (key: string) => key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
 
@@ -158,6 +167,13 @@ export function loadConfig(env: Env = process.env): Config {
     };
   }
 
+  const loopIntervalMinutes = positiveNumber(e.LOOP_INTERVAL_MINUTES, 15, "LOOP_INTERVAL_MINUTES");
+  // 0 is allowed here, so this one does not go through positiveNumber.
+  const tickOffsetMinutes = e.TICK_OFFSET_MINUTES === undefined ? DEFAULT_TICK_OFFSET_MIN : Number(e.TICK_OFFSET_MINUTES);
+  if (!Number.isInteger(tickOffsetMinutes) || tickOffsetMinutes < 0 || tickOffsetMinutes >= loopIntervalMinutes) {
+    throw new Error(`Invalid env TICK_OFFSET_MINUTES: expected a whole number from 0 to below the loop interval (${loopIntervalMinutes}), got "${e.TICK_OFFSET_MINUTES}"`);
+  }
+
   const risk = { ...RISK_DEFAULTS };
   for (const key of Object.keys(RISK_DEFAULTS) as (keyof RiskSettings)[]) {
     const name = `RISK_${toUpperSnake(key)}`;
@@ -179,7 +195,8 @@ export function loadConfig(env: Env = process.env): Config {
     },
     dataDir: e.DATA_DIR ?? "data",
     port: positiveNumber(e.PORT, 4108, "PORT"),
-    loopIntervalMinutes: positiveNumber(e.LOOP_INTERVAL_MINUTES, 15, "LOOP_INTERVAL_MINUTES"),
+    loopIntervalMinutes,
+    tickOffsetMinutes,
     dryRun: (e.DRY_RUN ?? "true").toLowerCase() !== "false",
     llm: {
       provider: llmProvider,

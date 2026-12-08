@@ -14,7 +14,7 @@ One process runs a scheduler and a web server. The scheduler starts a **run** at
 | Run | When (Eastern) | Can trade |
 |---|---|---|
 | `premarket` | 09:00 | no |
-| `tick` | every 15 min, 09:45–15:45 | yes |
+| `tick` | every 15 min, 09:51–15:36 (offset to land just after the news feed's :01–:05 and :31–:35 bursts) | yes |
 | `postclose` | 16:10 | no |
 | `manual` | "Run now" in the dashboard | only while the market is open |
 
@@ -67,7 +67,7 @@ bun run start           # http://localhost:4108
 
 To use OpenRouter instead, set `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_CHEAP` and `OPENROUTER_MODEL_STRONG`. `LLM_FALLBACK_PROVIDER` names a second provider to try when a call to the first fails.
 
-Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, and the `RISK_*` limits (startup refuses values outside a sensible range, such as a percentage above 1 or a fractional count).
+Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, `TICK_OFFSET_MINUTES` (default 6), and the `RISK_*` limits (startup refuses values outside a sensible range, such as a percentage above 1 or a fractional count).
 
 ## Development
 

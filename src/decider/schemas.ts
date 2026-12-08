@@ -20,6 +20,7 @@ export const TriageSchema = z.object({
   items: z.array(
     z.object({
       symbol: z.string(),
+      sameCompany: z.boolean(),
       material: z.boolean(),
       direction: z.enum(["bullish", "bearish", "unclear"]),
       novelty: z.enum(["new", "rehash"]),

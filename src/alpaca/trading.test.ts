@@ -106,9 +106,9 @@ test("getOpenOrders requests status=open; cancelOrder sends DELETE", async () =>
 });
 
 test("getAssets requests active US equities", async () => {
-  const { calls, fetchFn } = stub(() => ({ body: [{ symbol: "AAPL", tradable: true, status: "active", exchange: "NASDAQ" }] }));
+  const { calls, fetchFn } = stub(() => ({ body: [{ symbol: "AAPL", name: "Apple Inc. Common Stock", tradable: true, status: "active", exchange: "NASDAQ" }] }));
   expect(await createTradingClient(cfg, fetchFn).getAssets()).toEqual([
-    { symbol: "AAPL", tradable: true, status: "active", exchange: "NASDAQ" },
+    { symbol: "AAPL", name: "Apple Inc. Common Stock", tradable: true, status: "active", exchange: "NASDAQ" },
   ]);
   expect(calls[0]!.url.searchParams.get("status")).toBe("active");
   expect(calls[0]!.url.searchParams.get("asset_class")).toBe("us_equity");

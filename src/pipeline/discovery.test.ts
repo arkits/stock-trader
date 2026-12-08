@@ -15,9 +15,9 @@ const headline = (symbol: string, minutesAgo = 10): NewsItem => ({
   id: nextId++, createdAt: new Date(now.getTime() - minutesAgo * 60_000).toISOString(), headline: `${symbol} news`,
   summary: "summary", source: "benzinga", url: "https://x", symbols: [symbol],
 });
-type TriageItem = { symbol: string; material: boolean; direction: "bullish" | "bearish" | "unclear"; novelty: "new" | "rehash"; reason: string };
+type TriageItem = { symbol: string; sameCompany: boolean; material: boolean; direction: "bullish" | "bearish" | "unclear"; novelty: "new" | "rehash"; reason: string };
 const good = (symbol: string, over: Partial<TriageItem> = {}): TriageItem => ({
-  symbol, material: true, direction: "bullish", novelty: "new", reason: "real catalyst", ...over,
+  symbol, sameCompany: true, material: true, direction: "bullish", novelty: "new", reason: "real catalyst", ...over,
 });
 
 function setup(opts: { triage?: (sent: string[]) => TriageItem[]; env?: Record<string, string> } = {}) {
@@ -32,7 +32,8 @@ function setup(opts: { triage?: (sent: string[]) => TriageItem[]; env?: Record<s
   const deps = {
     db, llm, log: createEventLog(db, 1, { now: () => now }), marketData: fake.marketData, config: testConfig(opts.env), now: () => now,
   };
-  const run = (newItems: NewsItem[]) => discover(deps, { runId: 1, newItems, session: TEST_SESSION, market: NO_MARKET });
+  const companyOf = (symbol: string) => `${symbol} Inc.`;
+  const run = (newItems: NewsItem[]) => discover(deps, { runId: 1, newItems, session: TEST_SESSION, market: NO_MARKET, companyOf });
   const sent = () => sentSymbols(llm.calls[0]!.user);
   const watch = (symbol: string) => createThesis(db, { symbol, fields: TEST_FIELDS, runId: 1, catalystPrice: 100, now });
   return { db, fake, llm, liquid, run, sent, watch };
@@ -111,6 +112,18 @@ test("returns at most 3 material bullish new symbols, in the model's order, with
   const triage = eventsOf(s.db).find((e) => e.type === "triage.result")!;
   expect((triage.data as { items: unknown[]; selected: string[] }).selected).toEqual(["FFF", "CCC", "AAA"]);
   expect((triage.data as { items: unknown[] }).items.length).toBe(8);
+});
+
+test("a headline the model says is about a different company is never selected, and the prompt names the company", async () => {
+  const s = setup({ triage: () => [good("CON", { sameCompany: false }), good("ABC")] });
+  s.liquid("CON");
+  s.liquid("ABC");
+  const result = await s.run([headline("CON"), headline("ABC")]);
+  expect(result.map((c) => c.symbol)).toEqual(["ABC"]);
+  expect(result[0]!.company).toBe("ABC Inc.");
+  const sent = JSON.parse(s.llm.calls[0]!.user).candidates as Array<{ symbol: string; company: string }>;
+  expect(sent.find((c) => c.symbol === "CON")!.company).toBe("CON Inc.");
+  expect(s.llm.calls[0]!.system).toMatch(/sameCompany/);
 });
 
 test("ignores a triage symbol that was not sent", async () => {

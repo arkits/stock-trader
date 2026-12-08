@@ -8,6 +8,7 @@ test("defaults", () => {
   expect(c.alpaca.baseUrl).toBe("https://paper-api.alpaca.markets");
   expect(c.dryRun).toBe(true);
   expect(c.loopIntervalMinutes).toBe(15);
+  expect(c.tickOffsetMinutes).toBe(6);
   expect(c.port).toBe(4108);
   expect(c.dataDir).toBe("data");
   expect(c.llm.provider).toBe("claude-sdk");
@@ -25,6 +26,13 @@ test("defaults", () => {
   });
   expect(c.gotify).toEqual({ url: null, token: null });
   expect(c.dashboardPassword).toBeNull();
+});
+
+test("TICK_OFFSET_MINUTES accepts 0 and rejects values at or above the loop interval", () => {
+  expect(loadConfig({ ...base, TICK_OFFSET_MINUTES: "0" }).tickOffsetMinutes).toBe(0);
+  expect(() => loadConfig({ ...base, TICK_OFFSET_MINUTES: "15" })).toThrow("TICK_OFFSET_MINUTES");
+  expect(() => loadConfig({ ...base, TICK_OFFSET_MINUTES: "2.5" })).toThrow("TICK_OFFSET_MINUTES");
+  expect(() => loadConfig({ ...base, TICK_OFFSET_MINUTES: "-1" })).toThrow("TICK_OFFSET_MINUTES");
 });
 
 test("rejects a non-paper URL", () => {

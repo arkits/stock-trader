@@ -44,7 +44,8 @@ export type MarketClock = { isOpen: boolean; now: string; nextOpen: string; next
 /** One trading session. `open` and `close` are UTC ISO instants. */
 export type CalendarDay = { date: string; open: string; close: string };
 
-export type Asset = { symbol: string; tradable: boolean; status: string; exchange: string };
+/** `name` is the listed company name, such as "Apple Inc. Common Stock". */
+export type Asset = { symbol: string; name?: string; tradable: boolean; status: string; exchange: string };
 
 export type Bar = { t: string; o: number; h: number; l: number; c: number; v: number };
 

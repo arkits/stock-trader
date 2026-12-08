@@ -19,6 +19,14 @@ test("keeps active tradable US symbols, drops OTC, inactive and dotted symbols",
   expect([...symbols].sort()).toEqual(["AAPL", "CBOE", "IBM", "SPY", "XYZ"]);
 });
 
+test("names maps each listed symbol to its company name", async () => {
+  const fake = createFakeAlpaca({
+    assets: [{ ...asset("AAPL"), name: "Apple Inc. Common Stock" }, asset("NONAME"), { ...asset("OTCX", { exchange: "OTC" }), name: "Other" }],
+  });
+  const names = await createUniverse(fake.trading).names();
+  expect([...names]).toEqual([["AAPL", "Apple Inc. Common Stock"]]);
+});
+
 test("fetches assets once per ET date", async () => {
   const fake = createFakeAlpaca({ assets: [asset("AAPL")] });
   let calls = 0;

@@ -16,7 +16,7 @@ const DAY_MS = 86_400_000;
  * A backlog bigger than the cap is worked off over the following runs: the cursor only moves to the last item read.
  */
 export async function ingestNews(
-  deps: { db: Db; news: NewsClient; universe: Universe; log: EventLog; now: Now },
+  deps: { db: Db; news: NewsClient; universe: Pick<Universe, "symbols">; log: EventLog; now: Now },
   runId: number
 ): Promise<NewsItem[]> {
   const { db } = deps;

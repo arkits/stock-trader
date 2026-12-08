@@ -14,8 +14,8 @@ export type Intent = {
   closeReason: CloseReason | null;
 };
 
-/** A symbol that passed discovery and is worth one drafting call. */
-export type Candidate = { symbol: string; news: NewsItem[]; snapshot: SignalSnapshot };
+/** A symbol that passed discovery and is worth one drafting call. `company` is its listed name, when known. */
+export type Candidate = { symbol: string; company: string | null; news: NewsItem[]; snapshot: SignalSnapshot };
 
 export type RunContext = {
   runId: number;
@@ -29,6 +29,8 @@ export type RunContext = {
   snapshots: Record<string, SignalSnapshot>;
   market: MarketContext;
   tradingDaysSince: (iso: string) => number;
+  /** The listed company name of a symbol, or null. The prompts show it so news about a different company is ignored. */
+  companyOf: (symbol: string) => string | null;
 };
 
 /**

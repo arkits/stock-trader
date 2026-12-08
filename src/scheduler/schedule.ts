@@ -9,8 +9,12 @@ const PREMARKET_LEAD_MIN = 30;
 const TICK_MARGIN_MIN = 15;
 const POSTCLOSE_DELAY_MIN = 10;
 
-/** Every scheduled run for one trading session, in time order. */
-export function buildDaySchedule(day: CalendarDay, intervalMinutes: number): Slot[] {
+/**
+ * Every scheduled run for one trading session, in time order.
+ * `offsetMinutes` delays every tick past the 15-minute margin after the open. The news feed publishes in bursts a minute
+ * or two after :00 and :30, so ticks that land a few minutes after those bursts see headlines minutes old, not 14.
+ */
+export function buildDaySchedule(day: CalendarDay, intervalMinutes: number, offsetMinutes = 0): Slot[] {
   const open = new Date(day.open).getTime();
   const close = new Date(day.close).getTime();
   const at = (ms: number) => new Date(ms).toISOString();
@@ -19,7 +23,7 @@ export function buildDaySchedule(day: CalendarDay, intervalMinutes: number): Slo
     { kind: "premarket", scheduledFor: at(open - PREMARKET_LEAD_MIN * MIN), canTrade: false, isLastTick: false },
   ];
   const lastAllowed = close - TICK_MARGIN_MIN * MIN;
-  for (let t = open + TICK_MARGIN_MIN * MIN; t <= lastAllowed; t += intervalMinutes * MIN) {
+  for (let t = open + (TICK_MARGIN_MIN + offsetMinutes) * MIN; t <= lastAllowed; t += intervalMinutes * MIN) {
     slots.push({ kind: "tick", scheduledFor: at(t), canTrade: true, isLastTick: false });
   }
   const last = slots.at(-1)!;

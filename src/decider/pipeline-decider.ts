@@ -50,7 +50,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     const tier = quiet ? "cheap" : "strong";
 
     const prompt = reviewPrompt({
-      now: ctx.now, slot: ctx.slot, thesis, tradingDaysOpen: ctx.tradingDaysSince(thesis.createdAt), reviews, news,
+      now: ctx.now, slot: ctx.slot, thesis, company: ctx.companyOf(symbol), tradingDaysOpen: ctx.tradingDaysSince(thesis.createdAt), reviews, news,
       counts: headlineCounts(db, symbol, ctx.now), snapshot, position: ctx.positions.find((p) => p.symbol === symbol) ?? null,
       market: ctx.market, lessons: lessonsFor(db, symbol),
     });
@@ -133,7 +133,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
   async function draft(ctx: RunContext, candidate: Candidate): Promise<Intent[]> {
     const { symbol } = candidate;
     const prompt = draftPrompt({
-      now: ctx.now, slot: ctx.slot, symbol, news: candidate.news, counts: headlineCounts(db, symbol, ctx.now),
+      now: ctx.now, slot: ctx.slot, symbol, company: candidate.company, news: candidate.news, counts: headlineCounts(db, symbol, ctx.now),
       snapshot: candidate.snapshot, market: ctx.market, lessons: lessonsFor(db, symbol),
     });
     let result;

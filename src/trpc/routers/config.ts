@@ -12,6 +12,7 @@ export const configRouter = router({
       dataDir: config.dataDir,
       port: config.port,
       loopIntervalMinutes: config.loopIntervalMinutes,
+      tickOffsetMinutes: config.tickOffsetMinutes,
       dryRun: config.dryRun,
       llm: { provider: config.llm.provider, fallbackProvider: config.llm.fallbackProvider, models: config.llm.models },
       risk: config.risk,

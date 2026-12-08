@@ -107,10 +107,10 @@ export function createTradingClient(cfg: Config["alpaca"], fetchFn: typeof fetch
     },
 
     async getAssets(): Promise<Asset[]> {
-      const rows = await http<Array<{ symbol: string; tradable: boolean; status: string; exchange: string }>>(base, "/v2/assets", {
+      const rows = await http<Array<{ symbol: string; name?: string; tradable: boolean; status: string; exchange: string }>>(base, "/v2/assets", {
         query: { status: "active", asset_class: "us_equity" },
       });
-      return rows.map((a) => ({ symbol: a.symbol, tradable: a.tradable, status: a.status, exchange: a.exchange }));
+      return rows.map((a) => ({ symbol: a.symbol, name: a.name ?? "", tradable: a.tradable, status: a.status, exchange: a.exchange }));
     },
   };
 }

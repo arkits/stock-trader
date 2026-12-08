@@ -5,9 +5,12 @@ import type { Db } from "./db";
 import { events } from "./db/schema";
 import { type Config, loadConfig } from "./config";
 
-/** A valid Config for tests. Pass env overrides as strings, exactly as the process would see them. */
+/**
+ * A valid Config for tests. Pass env overrides as strings, exactly as the process would see them.
+ * Ticks have no offset here, so tests can use round slot times (14:45, 15:00, ...); schedule.test.ts covers the offset.
+ */
 export function testConfig(env: Record<string, string> = {}): Config {
-  return loadConfig({ APCA_API_KEY_ID: "k", APCA_API_SECRET_KEY: "s", CLAUDE_CODE_OAUTH_TOKEN: "t", ...env });
+  return loadConfig({ APCA_API_KEY_ID: "k", APCA_API_SECRET_KEY: "s", CLAUDE_CODE_OAUTH_TOKEN: "t", TICK_OFFSET_MINUTES: "0", ...env });
 }
 
 /** Resolves once pending promise callbacks have run. */

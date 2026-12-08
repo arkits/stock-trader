@@ -30,6 +30,14 @@ test("a 30 minute interval halves the ticks and still ends at or before close mi
   expect(ticks.at(-1)).toMatchObject({ scheduledFor: "2026-12-08T20:45:00.000Z", isLastTick: true });
 });
 
+test("an offset moves every tick and keeps the last one at or before close minus 15", () => {
+  const ticks = buildDaySchedule(normal, 15, 6).filter((x) => x.kind === "tick");
+  expect(ticks[0]!.scheduledFor).toBe("2026-12-08T14:51:00.000Z");
+  expect(ticks[1]!.scheduledFor).toBe("2026-12-08T15:06:00.000Z");
+  expect(ticks.at(-1)).toMatchObject({ scheduledFor: "2026-12-08T20:36:00.000Z", isLastTick: true });
+  expect(ticks.length).toBe(24);
+});
+
 test("dueSlot: inside the grace window returns the slot, outside returns null", () => {
   const s = buildDaySchedule(normal, 15);
   expect(dueSlot(s, new Date("2026-12-08T15:00:20.000Z"))).toMatchObject({ kind: "tick", scheduledFor: "2026-12-08T15:00:00.000Z" });

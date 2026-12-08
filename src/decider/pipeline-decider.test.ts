@@ -64,12 +64,12 @@ function setup() {
     const ctx: RunContext = {
       runId: 2, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick: false }, now, session: TEST_SESSION,
       account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions, openTheses: listOpenTheses(db),
-      candidates, snapshots, market: { ...NO_MARKET, spyDayPct: 0.3 }, tradingDaysSince: () => 1,
+      candidates, snapshots, market: { ...NO_MARKET, spyDayPct: 0.3 }, tradingDaysSince: () => 1, companyOf: (s) => `${s} Inc.`,
     };
     return decider.decide(ctx);
   };
   const candidate = (symbol: string, last = 50): Candidate => ({
-    symbol, snapshot: testSnapshot(symbol, last),
+    symbol, company: `${symbol} Inc.`, snapshot: testSnapshot(symbol, last),
     news: [{ id: 71, createdAt: now.toISOString(), headline: `${symbol} approval`, summary: "s", source: "benzinga", url: "u", symbols: [symbol] }],
   });
   const types = () => eventsOf(db).map((e) => e.type);
@@ -258,7 +258,7 @@ test("the review prompt user payload contains thesis, reviews, news, snapshot, p
   expect(call).toMatchObject({ purpose: "thesis.review", symbol: "XYZ", thesisId: thesis.id });
   const payload = JSON.parse(call.user);
   expect(Object.keys(payload)).toEqual(expect.arrayContaining(["thesis", "reviews", "news", "snapshot", "position", "market", "lessons"]));
-  expect(payload.thesis).toMatchObject({ symbol: "XYZ", status: "active", stopPrice: 96, entryPrice: 100, qty: 10 });
+  expect(payload.thesis).toMatchObject({ symbol: "XYZ", company: "XYZ Inc.", status: "active", stopPrice: 96, entryPrice: 100, qty: 10 });
   expect(payload.reviews).toMatchObject([{ verdict: "keep", whatChanged: "first look" }]);
   expect(payload.news).toMatchObject([{ id: 500, headline: "XYZ wins contract", ageMinutes: 5 }]);
   expect(payload.snapshot.price.last).toBe(100);
@@ -274,7 +274,8 @@ test("the draft prompt carries the same guardrails and the candidate's news", as
   await s.decide([s.candidate("NEW")]);
   const call = s.llm.calls[0]!;
   for (const phrase of [/long only/i, /position size/i, /1% and 10%/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);
-  expect(JSON.parse(call.user)).toMatchObject({ symbol: "NEW", news: [{ id: 71, headline: "NEW approval" }], snapshot: { price: { last: 50 } } });
+  expect(call.system).toMatch(/different company/);
+  expect(JSON.parse(call.user)).toMatchObject({ symbol: "NEW", company: "NEW Inc.", news: [{ id: 71, headline: "NEW approval" }], snapshot: { price: { last: 50 } } });
 });
 
 test("reviews run with bounded concurrency", async () => {
@@ -292,7 +293,7 @@ test("reviews run with bounded concurrency", async () => {
   await decider.decide({
     runId: 2, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick: false }, now, session: TEST_SESSION,
     account: { equity: 1, lastEquity: 1, cash: 1, tradingBlocked: false }, positions: [], openTheses: listOpenTheses(db), candidates: [],
-    snapshots: {}, market: NO_MARKET, tradingDaysSince: () => 0,
+    snapshots: {}, market: NO_MARKET, tradingDaysSince: () => 0, companyOf: () => null,
   });
   expect(llm.calls.length).toBe(7);
   expect(peak).toBe(3);

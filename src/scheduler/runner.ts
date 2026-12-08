@@ -45,7 +45,7 @@ export function createRunner(deps: {
     if (day?.date !== date) {
       const sessions = await deps.trading.getCalendar(date, date);
       const session = sessions.find((s) => s.date === date) ?? null;
-      day = { date, session, slots: session ? buildDaySchedule(session, deps.config.loopIntervalMinutes) : [] };
+      day = { date, session, slots: session ? buildDaySchedule(session, deps.config.loopIntervalMinutes, deps.config.tickOffsetMinutes) : [] };
     }
     return day;
   }

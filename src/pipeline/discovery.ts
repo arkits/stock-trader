@@ -30,7 +30,7 @@ function reaction(snap: SignalSnapshot): number {
  */
 export async function discover(
   deps: { db: Db; llm: Llm; log: EventLog; marketData: MarketDataClient; config: Config; now: Now },
-  a: { runId: number; newItems: NewsItem[]; session: CalendarDay | null; market: MarketContext }
+  a: { runId: number; newItems: NewsItem[]; session: CalendarDay | null; market: MarketContext; companyOf: (symbol: string) => string | null }
 ): Promise<Candidate[]> {
   const { db, log } = deps;
   const limits = deps.config.discovery;
@@ -107,10 +107,10 @@ export async function discover(
   const prompt = triagePrompt({
     now,
     market: a.market,
-    candidates: sent.map((c) => ({ ...c, counts: headlineCounts(db, c.symbol, now), snapshot: snapshots[c.symbol]! })),
+    candidates: sent.map((c) => ({ ...c, company: a.companyOf(c.symbol), counts: headlineCounts(db, c.symbol, now), snapshot: snapshots[c.symbol]! })),
   });
 
-  let items: Array<{ symbol: string; material: boolean; direction: string; novelty: string; reason: string }>;
+  let items: Array<{ symbol: string; sameCompany: boolean; material: boolean; direction: string; novelty: string; reason: string }>;
   try {
     const result = await deps.llm.generate({ tier: "cheap", purpose: "triage", ...prompt, schema: TriageSchema }, a.runId);
     items = result.data.items;
@@ -133,9 +133,10 @@ export async function discover(
       });
       continue;
     }
-    const wanted = item.material && item.direction === "bullish" && item.novelty === "new";
+    // A headline about another company that shares the ticker must never become a trade, whatever else the model said.
+    const wanted = item.sameCompany && item.material && item.direction === "bullish" && item.novelty === "new";
     if (wanted && selected.length < room && !selected.some((c) => c.symbol === item.symbol)) {
-      selected.push({ symbol: known.symbol, news: known.news, snapshot: snapshots[known.symbol]! });
+      selected.push({ symbol: known.symbol, company: a.companyOf(known.symbol), news: known.news, snapshot: snapshots[known.symbol]! });
     }
   }
   log.emit({
