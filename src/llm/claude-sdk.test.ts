@@ -36,7 +36,8 @@ test("calls query with the single-shot options", async () => {
   expect(options.settingSources).toEqual([]);
   expect(options.persistSession).toBe(false);
   expect(options.strictMcpConfig).toBe(true);
-  expect(options.maxTurns).toBe(4);
+  // A clean answer takes 2 turns and every schema retry adds one; 4 left Haiku a single retry and it ran out.
+  expect(options.maxTurns).toBe(8);
   expect(options.outputFormat).toEqual({ type: "json_schema", schema: toJsonSchema(schema) });
   expect(options.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
   expect(options.abortController).toBeInstanceOf(AbortController);

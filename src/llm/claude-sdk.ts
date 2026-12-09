@@ -47,7 +47,9 @@ export function createClaudeSdkProvider(opts: { query?: QueryFn } = {}): LlmProv
             settingSources: [],
             persistSession: false,
             strictMcpConfig: true,
-            maxTurns: 4,
+            // A clean answer takes 2 turns (thinking, then the StructuredOutput call) and every schema retry adds one.
+            // At 4, Haiku got a single retry and sometimes ran out (error_max_turns). Extra turns cost nothing unless used.
+            maxTurns: 8,
             cwd: tmpdir(),
             env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
             abortController,
