@@ -41,7 +41,8 @@ The model proposes; code decides. Regardless of what the model answers:
 - Long only, whole shares, paper account only (any other Alpaca URL is refused at start-up).
 - Position size comes from the risk limits, never from the model.
 - A stop must be 1–10% below the entry, and on a held position it can be raised but never lowered below the stop it was entered with.
-- Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested, 4 entries per day, 1 add per thesis (`RISK_MAX_ADDS`), no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out.
+- Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested, 4 entries per day, 1 add per thesis, no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out.
+- The limits are edited on the dashboard's Settings page and saved in the database; a change applies from the next run and is logged as a `settings.changed` event. Defaults live in `src/risk/settings.ts`. On the first start after upgrading, any `RISK_*` environment variables are copied into the database once and ignored from then on.
 - A symbol the model was not given is ignored and logged.
 
 ## Setup
@@ -67,7 +68,7 @@ bun run start           # http://localhost:4108
 
 To use OpenRouter instead, set `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_CHEAP` and `OPENROUTER_MODEL_STRONG`. `LLM_FALLBACK_PROVIDER` names a second provider to try when a call to the first fails.
 
-Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, `TICK_OFFSET_MINUTES` (default 6), and the `RISK_*` limits (startup refuses values outside a sensible range, such as a percentage above 1 or a fractional count).
+Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, `TICK_OFFSET_MINUTES` (default 6). Risk limits are not set here; see the risk section above.
 
 ## Development
 

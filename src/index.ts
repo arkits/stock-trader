@@ -3,6 +3,8 @@ import { serveStatic } from "hono/bun";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
+import { createEventLog } from "./log/events";
+import { importRiskFromEnv } from "./risk/settings";
 import { createShutdown } from "./shutdown";
 import { basicAuth } from "./trpc/auth";
 import { createFetchContext } from "./trpc/context";
@@ -11,6 +13,15 @@ import { createAppRouter } from "./trpc/routers";
 const config = loadConfig();
 const bot = createApp(config);
 const { runner } = bot;
+
+// Risk limits live in the database. The first start after that move copies any RISK_* env values in, once, before
+// the scheduler can run; after that RISK_* variables are ignored.
+const importedRisk = importRiskFromEnv(bot.deps.db, process.env);
+if (importedRisk && Object.keys(importedRisk).length) {
+  createEventLog(bot.deps.db, null).emit({
+    type: "settings.changed", message: `risk limits imported from RISK_* env: ${JSON.stringify(importedRisk)}`, data: { key: "risk", imported: importedRisk },
+  });
+}
 
 const appRouter = createAppRouter();
 const app = new Hono();

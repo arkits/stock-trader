@@ -17,7 +17,7 @@ Source of truth: `src/db/schema.ts`. Column names are snake_case in SQL. All tim
 | `orders` | Every order the bot sent | `client_order_id, alpaca_order_id, thesis_id, run_id, symbol` · `side` buy\|sell · `role` entry\|add\|trim\|exit\|stop · `type` market\|limit\|stop · `qty, limit_price, stop_price` · `status` (Alpaca status text) · `submitted_at, filled_at, filled_qty, filled_avg_price` · `raw` JSON |
 | `lessons` | Post-mortem of a closed thesis (postclose run) | `thesis_id, symbol` · `outcome` win\|loss\|flat\|not_entered\|unknown · `return_pct, vs_spy_pct, holding_days` · `expected, happened, lesson` |
 | `equity_snapshots` | Account value per run | `run_id, ts, equity, cash, invested, spy_price` |
-| `settings` | Runtime key/value | `trading_enabled` (absent = true), `benchmark_start`, `benchmark_spy_price`, `benchmark_equity`, `news_cursor`, `dust_logged_on` |
+| `settings` | Runtime key/value | `risk` (JSON of the risk limits changed from their code defaults), `trading_enabled` (absent = true), `benchmark_start`, `benchmark_spy_price`, `benchmark_equity`, `news_cursor`, `dust_logged_on` |
 
 Run ids have gaps (slot claims that lost a race); don't infer a count from `max(id)`.
 

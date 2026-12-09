@@ -62,7 +62,10 @@ Day P&L = `equity - lastEquity`. `unrealizedPlPct` is already a percent (3 = 3%)
 
 ## config
 
-**`config.get`** → running config without secrets: `alpaca.baseUrl, dataDir, port, loopIntervalMinutes, tickOffsetMinutes, dryRun, llm {provider, fallbackProvider, models}, risk {...all RISK_* limits}, discovery {...}, gotify {url, configured}, dashboardPasswordSet`.
+**`config.get`** → running config without secrets: `alpaca.baseUrl, dataDir, port, loopIntervalMinutes, tickOffsetMinutes, dryRun, llm {provider, fallbackProvider, models}, discovery {...}, gotify {url, configured}, dashboardPasswordSet`.
+
+**`config.risk`** → `{values, defaults, overrides, limits}`: the risk limits in force, the code defaults, the fields the owner changed, and each field's allowed range (`{max, whole?}`, all must be > 0). Percent fields are fractions (0.05 = 5%).
+**`config.setRisk`** mutation `{overrides: {field: number, ...}}` replaces the saved overrides (omitted fields follow the default) and logs `settings.changed`; `BAD_REQUEST` when invalid. Changes the live bot from the next run, so treat it like `mutate.sh`: only on an explicit request.
 
 ## Other HTTP
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Position } from "../alpaca/types";
-import { RISK_DEFAULTS } from "../config";
+import { RISK_DEFAULTS } from "./settings";
 import type { Intent } from "../decider/types";
 import { TEST_FIELDS } from "../testing";
 import type { Thesis, ThesisFields } from "../thesis/types";

@@ -11,6 +11,7 @@ import { etDate, tradingDaysBetween } from "../lib/time";
 import type { Llm } from "../llm/types";
 import { type EventLog, type Now, createEventLog } from "../log/events";
 import { evaluate } from "../risk/engine";
+import { getRisk } from "../risk/settings";
 import type { RunHandler } from "../scheduler/runner";
 import { mergeIntents, ruleIntents } from "../thesis/rules";
 import { writePostmortems } from "../thesis/postmortem";
@@ -65,7 +66,9 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     const log = createEventLog(db, runId, { now: deps.now });
     const exec: ExecDeps = { db, trading: deps.trading, log, alerts: deps.alerts, now: deps.now, sleep: deps.sleep };
     const now = deps.now();
-    log.emit({ type: "run.started", message: `${slot.kind} run for ${slot.scheduledFor}`, data: { ...slot, session } });
+    // Read once per run, so a change saved from the dashboard applies from the next run and never mid-run.
+    const risk = getRisk(db);
+    log.emit({ type: "run.started", message: `${slot.kind} run for ${slot.scheduledFor}`, data: { ...slot, session, risk } });
 
     // 1. Preflight.
     const [clock, account] = await Promise.all([deps.trading.getClock(), deps.trading.getAccount()]);
@@ -74,7 +77,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       type: "run.preflight", message: gate.allowed ? "trading allowed" : `no orders this run: ${gate.reason}`,
       data: { gate, marketOpen: clock.isOpen, equity: account.equity, cash: account.cash, lastEquity: account.lastEquity },
     });
-    const lossFloor = account.lastEquity * (1 - config.risk.dailyLossLimitPct);
+    const lossFloor = account.lastEquity * (1 - risk.dailyLossLimitPct);
     if (account.equity <= lossFloor) {
       const day = session?.date ?? etDate(now);
       if (getSetting(db, "loss_limit_alerted_on") !== day) {
@@ -118,18 +121,18 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       equity: account.equity,
       cash: account.cash,
       investedPct: account.equity > 0 ? (investedNow / account.equity) * 100 : 0,
-      targetInvestedPct: config.risk.maxInvestedPct * 100,
+      targetInvestedPct: risk.maxInvestedPct * 100,
       openPositions: positions.filter((p) => p.qty >= 1).length,
-      maxOpenPositions: config.risk.maxOpenPositions,
-      maxPositionPct: config.risk.maxPositionPct * 100,
-      maxAdds: config.risk.maxAdds,
-      minConfidence: config.risk.minConfidence,
+      maxOpenPositions: risk.maxOpenPositions,
+      maxPositionPct: risk.maxPositionPct * 100,
+      maxAdds: risk.maxAdds,
+      minConfidence: risk.minConfidence,
     };
     const ctx: RunContext = {
       runId, slot, now, session, account, positions, openTheses, candidates, snapshots, market, tradingDaysSince, companyOf, portfolio,
     };
     const proposed = await deps.deciderFor(log).decide(ctx);
-    const intents = mergeIntents(proposed, ruleIntents(ctx, db, log, { watchTtlTradingDays: config.risk.watchTtlTradingDays }));
+    const intents = mergeIntents(proposed, ruleIntents(ctx, db, log, { watchTtlTradingDays: risk.watchTtlTradingDays }));
 
     // 7. Risk and execution: sells first, so exits never wait behind entries and their cash is visible to the buys.
     const priced = intents.length ? await deps.marketData.getLatestTrades([...new Set(intents.map((i) => i.symbol))]) : {};
@@ -149,7 +152,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
         .where(and(eq(theses.symbol, symbol), eq(theses.closeReason, "stop")))
         .all()
         // The session the stop fired in does not count: cooldownTradingDays whole sessions must pass after it.
-        .some((t) => t.closedAt !== null && tradingDaysSince(t.closedAt) <= config.risk.cooldownTradingDays);
+        .some((t) => t.closedAt !== null && tradingDaysSince(t.closedAt) <= risk.cooldownTradingDays);
 
     let riskAccount = account;
     let committedCash = 0;
@@ -162,7 +165,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       }
       const decision = evaluate({
         intent, thesis, price: priceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
-        entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: config.risk,
+        entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk,
       });
       if (!decision.ok) {
         log.emit({

@@ -1,3 +1,4 @@
+import { saveRiskOverrides } from "../risk/settings";
 import { expect, test } from "bun:test";
 import { createApp, type AppDeps } from "../app";
 import { createFakeAlpaca } from "../alpaca/fake";
@@ -203,7 +204,8 @@ test("buys run in order of confidence and share one cash budget", async () => {
 
 test("entries approved earlier in the run count toward the position limit", async () => {
   const intents: Intent[] = [];
-  const s = setup({ env: { RISK_MAX_OPEN_POSITIONS: "1" }, deciderFor: () => ({ decide: async () => intents }) });
+  const s = setup({ deciderFor: () => ({ decide: async () => intents }) });
+  saveRiskOverrides(s.db, { maxOpenPositions: 1 });
   for (const symbol of ["XYZ", "ABC"]) {
     const t = createThesis(s.db, { symbol, fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
     intents.push({ thesisId: t.id, symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });

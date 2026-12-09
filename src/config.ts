@@ -4,24 +4,6 @@ export const PAPER_URL = "https://paper-api.alpaca.markets";
 
 export type ProviderName = "openrouter" | "claude-sdk";
 
-export type RiskSettings = {
-  maxPositionPct: number;
-  riskPerTradePct: number;
-  minStopPct: number;
-  maxStopPct: number;
-  maxOpenPositions: number;
-  maxInvestedPct: number;
-  maxEntriesPerDay: number;
-  dailyLossLimitPct: number;
-  minConfidence: number;
-  entryCutoffMinutes: number;
-  cooldownTradingDays: number;
-  watchTtlTradingDays: number;
-  entryLimitBufferPct: number;
-  /** How many times one thesis may be added to after the entry. */
-  maxAdds: number;
-};
-
 export type Config = {
   alpaca: { keyId: string; secretKey: string; baseUrl: string };
   dataDir: string;
@@ -37,7 +19,6 @@ export type Config = {
     claudeOauthToken: string | null;
     models: Record<ProviderName, { cheap: string; strong: string } | null>;
   };
-  risk: RiskSettings;
   discovery: {
     minPrice: number;
     minAvgDollarVolume: number;
@@ -50,41 +31,6 @@ export type Config = {
   };
   gotify: { url: string | null; token: string | null };
   dashboardPassword: string | null;
-};
-
-export const RISK_DEFAULTS: RiskSettings = {
-  maxPositionPct: 0.05,
-  riskPerTradePct: 0.005,
-  minStopPct: 0.01,
-  maxStopPct: 0.1,
-  maxOpenPositions: 8,
-  maxInvestedPct: 0.6,
-  maxEntriesPerDay: 4,
-  dailyLossLimitPct: 0.02,
-  minConfidence: 0.6,
-  entryCutoffMinutes: 30,
-  cooldownTradingDays: 1,
-  watchTtlTradingDays: 3,
-  entryLimitBufferPct: 0.002,
-  maxAdds: 1,
-};
-
-/** What each RISK_* override may be set to. Anything outside is almost certainly a typo, so startup refuses it. */
-const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true }> = {
-  maxPositionPct: { max: 1 },
-  riskPerTradePct: { max: 0.1 },
-  minStopPct: { max: 0.5 },
-  maxStopPct: { max: 0.5 },
-  maxOpenPositions: { max: 100, whole: true },
-  maxInvestedPct: { max: 1 },
-  maxEntriesPerDay: { max: 100, whole: true },
-  dailyLossLimitPct: { max: 0.5 },
-  minConfidence: { max: 1 },
-  entryCutoffMinutes: { max: 390, whole: true },
-  cooldownTradingDays: { max: 30, whole: true },
-  watchTtlTradingDays: { max: 30, whole: true },
-  entryLimitBufferPct: { max: 0.05 },
-  maxAdds: { max: 10, whole: true },
 };
 
 type Env = Record<string, string | undefined>;
@@ -136,8 +82,6 @@ function positiveNumber(value: string | undefined, fallback: number, name: strin
  */
 const DEFAULT_TICK_OFFSET_MIN = 6;
 
-const toUpperSnake = (key: string) => key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
-
 export function loadConfig(env: Env = process.env): Config {
   const e = EnvSchema.parse(env);
 
@@ -181,19 +125,6 @@ export function loadConfig(env: Env = process.env): Config {
     throw new Error(`Invalid env TICK_OFFSET_MINUTES: expected a whole number from 0 to below the loop interval (${loopIntervalMinutes}), got "${e.TICK_OFFSET_MINUTES}"`);
   }
 
-  const risk = { ...RISK_DEFAULTS };
-  for (const key of Object.keys(RISK_DEFAULTS) as (keyof RiskSettings)[]) {
-    const name = `RISK_${toUpperSnake(key)}`;
-    const value = positiveNumber(blankToUndefined(env[name]) as string | undefined, RISK_DEFAULTS[key], name);
-    const limit = RISK_LIMITS[key];
-    if (limit.whole && !Number.isInteger(value)) throw new Error(`Invalid env ${name}: expected a whole number, got "${env[name]}"`);
-    if (value > limit.max) throw new Error(`Invalid env ${name}: ${value} is above the allowed maximum ${limit.max}`);
-    risk[key] = value;
-  }
-  if (risk.minStopPct >= risk.maxStopPct) {
-    throw new Error(`Invalid env RISK_MIN_STOP_PCT: ${risk.minStopPct} must be below RISK_MAX_STOP_PCT (${risk.maxStopPct})`);
-  }
-
   return {
     alpaca: {
       keyId: required(e.APCA_API_KEY_ID, "APCA_API_KEY_ID"),
@@ -212,7 +143,6 @@ export function loadConfig(env: Env = process.env): Config {
       claudeOauthToken: e.CLAUDE_CODE_OAUTH_TOKEN ?? null,
       models,
     },
-    risk,
     discovery: {
       minPrice: 5,
       minAvgDollarVolume: 20_000_000,

@@ -2,11 +2,10 @@ import { useNavigate } from "@/lib/nav";
 import { Play } from "lucide-react";
 import { Loading, PageHeader, Problem, Row, Section, Tag } from "@/components/bits";
 import { KillSwitch } from "@/components/KillSwitch";
+import { RiskLimits } from "@/components/RiskLimits";
 import { Button } from "@/components/ui/button";
 import { bytes } from "@/lib/format";
 import { trpc } from "@/trpc";
-
-const asPct = (fraction: number) => `${+(fraction * 100).toFixed(2)}%`;
 
 export function Settings() {
   const navigate = useNavigate();
@@ -24,7 +23,7 @@ export function Settings() {
 
   return (
     <>
-      <PageHeader kicker="Read from the environment at start-up" title="Settings" />
+      <PageHeader kicker="Risk limits are edited here; everything else is read from the environment at start-up" title="Settings" />
       {config.isError && <Problem title="Could not load the configuration">{config.error.message}</Problem>}
 
       <Section title="Controls">
@@ -76,22 +75,7 @@ export function Settings() {
               })}
             </dl>
           </Section>
-          <Section title="Risk limits" aside="enforced in code">
-            <dl>
-              <Row k="Largest position">{asPct(c.risk.maxPositionPct)} of equity</Row>
-              <Row k="Risk per trade">{asPct(c.risk.riskPerTradePct)} of equity</Row>
-              <Row k="Stop distance">{asPct(c.risk.minStopPct)} to {asPct(c.risk.maxStopPct)}</Row>
-              <Row k="Open positions">at most {c.risk.maxOpenPositions}</Row>
-              <Row k="Invested">at most {asPct(c.risk.maxInvestedPct)}</Row>
-              <Row k="New entries per day">{c.risk.maxEntriesPerDay}</Row>
-              <Row k="Daily loss limit">{asPct(c.risk.dailyLossLimitPct)}</Row>
-              <Row k="Lowest confidence to enter">{c.risk.minConfidence}</Row>
-              <Row k="No entries in the last">{c.risk.entryCutoffMinutes} min</Row>
-              <Row k="Cooldown after a stop">{c.risk.cooldownTradingDays} trading day</Row>
-              <Row k="Watch expires after">{c.risk.watchTtlTradingDays} trading days</Row>
-              <Row k="Limit above last price">{asPct(c.risk.entryLimitBufferPct)}</Row>
-            </dl>
-          </Section>
+          <RiskLimits />
           <Section title="Discovery">
             <dl>
               <Row k="Lowest price">${c.discovery.minPrice}</Row>

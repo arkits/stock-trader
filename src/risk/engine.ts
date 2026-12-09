@@ -1,5 +1,5 @@
 import type { Account, Position } from "../alpaca/types";
-import type { RiskSettings } from "../config";
+import type { RiskSettings } from "./settings";
 import type { Intent } from "../decider/types";
 import { floorPrice, roundPrice } from "../lib/price";
 import type { Thesis } from "../thesis/types";

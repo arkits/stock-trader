@@ -10,6 +10,7 @@ import { createFakeLlm } from "../../llm/fake";
 import { createEventLog } from "../../log/events";
 import { TEST_FIELDS, TEST_SESSION, eventsOf, testConfig } from "../../testing";
 import { closeThesis, createThesis, insertLesson, markEntered, recordReview, reviseThesis } from "../../thesis/store";
+import { RISK_DEFAULTS, RISK_LIMITS, getRisk } from "../../risk/settings";
 import { createAppRouter } from ".";
 
 const NOW = new Date("2026-12-08T15:00:00.000Z");
@@ -281,7 +282,42 @@ test("config.get contains no secret", async () => {
   expect(result).toMatchObject({
     alpaca: { baseUrl: "https://paper-api.alpaca.markets" }, dryRun: true, loopIntervalMinutes: 15,
     llm: { provider: "claude-sdk", fallbackProvider: "openrouter", models: { openrouter: { cheap: "a/cheap", strong: "a/strong" } } },
-    risk: { maxOpenPositions: 8 }, discovery: { maxWatching: 15 },
+    discovery: { maxWatching: 15 },
     gotify: { url: "https://gotify.example", configured: true }, dashboardPasswordSet: true,
   });
+});
+
+test("config.risk shows the limits in force, the code defaults, what was saved and the allowed ranges", async () => {
+  const s = setup();
+  expect(await s.api.config.risk()).toEqual({ values: RISK_DEFAULTS, defaults: RISK_DEFAULTS, overrides: {}, limits: RISK_LIMITS });
+  await s.api.config.setRisk({ overrides: { maxOpenPositions: 12 } });
+  expect(await s.api.config.risk()).toMatchObject({ values: { ...RISK_DEFAULTS, maxOpenPositions: 12 }, overrides: { maxOpenPositions: 12 } });
+});
+
+test("config.setRisk saves the overrides, logs what changed, and the next read sees them", async () => {
+  const s = setup();
+  await s.api.config.setRisk({ overrides: { maxOpenPositions: 12, maxAdds: 3 } });
+  const result = await s.api.config.setRisk({ overrides: { maxAdds: 2 } });
+  expect(result).toEqual({ values: { ...RISK_DEFAULTS, maxAdds: 2 }, overrides: { maxAdds: 2 } });
+  expect(getRisk(s.db)).toEqual({ ...RISK_DEFAULTS, maxAdds: 2 });
+  const changes = eventsOf(s.db).filter((e) => e.type === "settings.changed").map((e) => e.data);
+  expect(changes).toEqual([
+    { key: "risk", changes: { maxOpenPositions: { from: 8, to: 12 }, maxAdds: { from: 1, to: 3 } } },
+    { key: "risk", changes: { maxOpenPositions: { from: 12, to: 8 }, maxAdds: { from: 3, to: 2 } } },
+  ]);
+});
+
+test("config.setRisk refuses invalid limits with BAD_REQUEST and keeps the old ones", async () => {
+  const s = setup();
+  await s.api.config.setRisk({ overrides: { maxAdds: 2 } });
+  await expectCode(s.api.config.setRisk({ overrides: { maxPositionPct: 5 } }), "BAD_REQUEST");
+  await expectCode(s.api.config.setRisk({ overrides: { minStopPct: 0.3, maxStopPct: 0.2 } }), "BAD_REQUEST");
+  expect(getRisk(s.db)).toEqual({ ...RISK_DEFAULTS, maxAdds: 2 });
+  expect(eventsOf(s.db).filter((e) => e.type === "settings.changed")).toHaveLength(1);
+});
+
+test("config.setRisk with no change logs nothing", async () => {
+  const s = setup();
+  await s.api.config.setRisk({ overrides: {} });
+  expect(eventsOf(s.db).filter((e) => e.type === "settings.changed")).toHaveLength(0);
 });

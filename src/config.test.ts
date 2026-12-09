@@ -15,11 +15,6 @@ test("defaults", () => {
   expect(c.llm.fallbackProvider).toBeNull();
   expect(c.llm.models["claude-sdk"]).toEqual({ cheap: "claude-haiku-5-5", strong: "claude-opus-5-5" });
   expect(c.llm.models.openrouter).toBeNull();
-  expect(c.risk).toMatchObject({
-    maxPositionPct: 0.05, riskPerTradePct: 0.005, minStopPct: 0.01, maxStopPct: 0.1,
-    maxOpenPositions: 8, maxInvestedPct: 0.6, maxEntriesPerDay: 4, dailyLossLimitPct: 0.02, minConfidence: 0.6,
-    entryCutoffMinutes: 30, cooldownTradingDays: 1, watchTtlTradingDays: 3, entryLimitBufferPct: 0.002, maxAdds: 1,
-  });
   expect(c.discovery).toMatchObject({
     minPrice: 5, minAvgDollarVolume: 20_000_000, maxTriageCandidates: 15, maxDraftsPerRun: 4, maxWatching: 15, scanMarket: true,
     excludeSymbols: [],
@@ -71,10 +66,6 @@ test("fallback provider must be configured too", () => {
   expect(() => loadConfig({ ...base, LLM_FALLBACK_PROVIDER: "openrouter" })).toThrow(/OPENROUTER/);
 });
 
-test("RISK_MAX_OPEN_POSITIONS overrides", () => {
-  expect(loadConfig({ ...base, RISK_MAX_OPEN_POSITIONS: "3" }).risk.maxOpenPositions).toBe(3);
-});
-
 test("DRY_RUN=false and EXCLUDE_SYMBOLS parse", () => {
   const c = loadConfig({ ...base, DRY_RUN: "false", EXCLUDE_SYMBOLS: "tsla, gme" });
   expect(c.dryRun).toBe(false);
@@ -85,11 +76,6 @@ test("missing Alpaca keys is an error naming the variable", () => {
   expect(() => loadConfig({ CLAUDE_CODE_OAUTH_TOKEN: "t" })).toThrow(/APCA_API_KEY_ID/);
 });
 
-test("RISK_* overrides out of their sensible range are refused", () => {
-  expect(() => loadConfig({ ...base, RISK_MAX_POSITION_PCT: "5" })).toThrow("RISK_MAX_POSITION_PCT");
-  expect(() => loadConfig({ ...base, RISK_MAX_OPEN_POSITIONS: "2.5" })).toThrow("whole number");
-  expect(() => loadConfig({ ...base, RISK_MIN_CONFIDENCE: "1.5" })).toThrow("RISK_MIN_CONFIDENCE");
-  expect(() => loadConfig({ ...base, RISK_MIN_STOP_PCT: "0.2" })).toThrow("RISK_MIN_STOP_PCT");
-  expect(() => loadConfig({ ...base, RISK_ENTRY_CUTOFF_MINUTES: "500" })).toThrow("RISK_ENTRY_CUTOFF_MINUTES");
-  expect(loadConfig({ ...base, RISK_MAX_POSITION_PCT: "0.1", RISK_MAX_OPEN_POSITIONS: "3" }).risk).toMatchObject({ maxPositionPct: 0.1, maxOpenPositions: 3 });
+test("RISK_* variables no longer reach the config: the limits live in the database", () => {
+  expect("risk" in loadConfig({ ...base, RISK_MAX_OPEN_POSITIONS: "3" })).toBe(false);
 });
