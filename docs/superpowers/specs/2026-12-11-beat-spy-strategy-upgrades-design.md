@@ -35,7 +35,14 @@
 - Reviews are told that code trails stops, so there's no need to trim only to protect a winner. They're also told to free up capital from laggards that are underperforming SPY.
 
 ## Not done, and why
-- **Sector or correlation cap.** Alpaca gives no sector data. It would need another data source.
+- **Correlation cap.** Not built. The sector cap has been added (see below), using Nasdaq's screener file as the source and the cached copy as the fallback.
 - **Catalyst-type tagging with per-type results.** Worth doing next. It needs a schema migration and a few weeks of trades before it means anything.
 - **Separate bear agent or debate rounds.** These cost more model calls. Try them if `bearCase` alone doesn't cut bad entries.
 - **Backtesting.** The bot has no historical news replay, so these changes are judged forward, on the paper account. Compare `stop.trailed` exits and `reward_risk` rejections in the reflections.
+
+## Sector cap (added 2026-12-11)
+
+- **Source:** the Nasdaq screener download (`api.nasdaq.com/api/screener/stocks?download=true`). It's free, needs no key, and returns sector and industry for about 7,300 US listings in one request. It isn't an official API, so it's read defensively. A file with fewer than 3,000 rows counts as a failure. Class shares are converted from `BRK/B` to `BRK.B`, and preferreds and rows with no sector are dropped.
+- **Cache and fallback:** the file is stored in the `symbol_sectors` table and refreshed at most once per ET date (`settings.sectors_fetched_on`). If a download fails, the old copy stays and the next run tries again. A symbol with no known sector is never capped.
+- **Rule:** `sector_cap` (`maxPositionsPerSector` 3, `maxSectorPct` 35%). An entry is refused at the position count. Entries and adds are both sized down to the sector's remaining room. Entries approved earlier in the same run count against the cap.
+- **Alternatives considered:** SEC EDGAR SIC codes (official, but one request per company and a contact-email User-Agent; the codes are coarse), Finnhub (needs a key, one call per symbol, coarse labels), FMP (250 calls a day is too few).

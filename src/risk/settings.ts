@@ -25,6 +25,10 @@ export type RiskSettings = {
   riskOffInvestedPct: number;
   /** An entry needs its target at least this many times as far above the price as its stop is below it. */
   minRewardRisk: number;
+  /** At most this many positions in one sector (from Nasdaq's classification). */
+  maxPositionsPerSector: number;
+  /** At most this share of equity in one sector. */
+  maxSectorPct: number;
 };
 
 export type RiskOverrides = Partial<RiskSettings>;
@@ -49,6 +53,8 @@ export const RISK_DEFAULTS: RiskSettings = {
   breakevenAtR: 1.5,
   riskOffInvestedPct: 0.3,
   minRewardRisk: 1.5,
+  maxPositionsPerSector: 3,
+  maxSectorPct: 0.35,
 };
 
 /** What each limit may be set to: above 0, at most `max`. Anything outside is almost certainly a typo. */
@@ -71,6 +77,8 @@ export const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true
   breakevenAtR: { max: 20 },
   riskOffInvestedPct: { max: 1 },
   minRewardRisk: { max: 20 },
+  maxPositionsPerSector: { max: 100, whole: true },
+  maxSectorPct: { max: 1 },
 };
 
 const KEY = "risk";

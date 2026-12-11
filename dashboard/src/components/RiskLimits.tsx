@@ -27,6 +27,8 @@ const FIELDS = [
   { key: "trailAtrMultiple", label: "Trailing stop", unit: "multiple", note: "ATRs under the highest close since entry" },
   { key: "breakevenAtR", label: "Stop to breakeven at", unit: "multiple", note: "times the initial risk in profit" },
   { key: "riskOffInvestedPct", label: "Invested when SPY < 200-day", unit: "pct", note: "of equity, at most" },
+  { key: "maxPositionsPerSector", label: "Positions per sector", unit: "count", note: "at most (Nasdaq sectors)" },
+  { key: "maxSectorPct", label: "Invested in one sector", unit: "pct", note: "of equity, at most" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; unit: Unit; note: string }>;
 
 type Key = (typeof FIELDS)[number]["key"];

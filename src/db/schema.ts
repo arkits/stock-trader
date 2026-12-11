@@ -230,3 +230,11 @@ export const settings = sqliteTable("settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+/** Sector and industry per symbol, from Nasdaq's screener file. Refreshed once a day; the last good copy is kept on failure. */
+export const symbolSectors = sqliteTable("symbol_sectors", {
+  symbol: text("symbol").primaryKey(),
+  sector: text("sector").notNull(),
+  industry: text("industry").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});

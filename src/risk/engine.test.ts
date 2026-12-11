@@ -104,6 +104,18 @@ test("an entry needs the target at least minRewardRisk times the risk; adds do n
   expect(rule({ ...base, intent: intent("add"), thesis: active({ targetPrice: 101 }), positions: [position("XYZ", 20)] })).toBe("ok:30");
 });
 
+test("sector cap: an entry is refused at maxPositionsPerSector; size is cut to the sector's room; unknown sector is not capped", () => {
+  const tech = (positions: number, exposure: number) => ({ name: "Technology", positions, exposure });
+  expect(rule({ ...base, sector: tech(3, 0) })).toBe("sector_cap");
+  expect(rule({ ...base, sector: tech(2, 0) })).toBe("ok:50");
+  // 35% of 100000 is 35000; 32000 in the sector leaves room for 30 shares at 100.
+  expect(rule({ ...base, sector: tech(2, 32_000) })).toBe("ok:30");
+  expect(rule({ ...base, sector: tech(2, 35_000) })).toBe("sector_cap");
+  expect(rule({ ...base, sector: null })).toBe("ok:50");
+  // An add is not refused by the position count, only by exposure.
+  expect(rule({ ...base, intent: intent("add"), thesis: active(), positions: [position("XYZ", 20)], sector: tech(3, 2_000) })).toBe("ok:30");
+});
+
 test("risk_off lowers the invested cap to riskOffInvestedPct; caution and risk_on keep maxInvestedPct", () => {
   // 26000 invested: the 30% risk-off cap leaves room for 40 shares at 100; the 60% cap does not bind.
   const in26k = { ...base, positions: [position("BIG", 260)] };

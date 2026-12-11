@@ -2,6 +2,7 @@ import type { Bar, CalendarDay } from "./alpaca/types";
 import { type MarketContext, NO_MARKET as SIGNALS_NO_MARKET, type SignalSnapshot, computeSnapshot } from "./pipeline/signals";
 import type { ThesisFields } from "./thesis/types";
 import type { Portfolio } from "./decider/types";
+import type { SectorRow, SectorSource } from "./sectors";
 import type { Db } from "./db";
 import { events } from "./db/schema";
 import { type Config, loadConfig } from "./config";
@@ -51,3 +52,21 @@ export const TEST_PORTFOLIO: Portfolio = {
   equity: 100_000, cash: 100_000, investedPct: 0, targetInvestedPct: 60, regime: "risk_on", openPositions: 0, maxOpenPositions: 8,
   maxPositionPct: 5, maxAdds: 1, minConfidence: 0.6, minRewardRisk: 1.5,
 };
+
+/**
+ * A sector source for tests: the given sectors plus enough filler symbols to pass the minimum-row check.
+ * Never touches the network. `fail` makes the next fetches throw.
+ */
+export function fakeSectors(sectors: Record<string, string> = {}): SectorSource & { fail: boolean; calls: number } {
+  const source = {
+    fail: false,
+    calls: 0,
+    async fetchAll(): Promise<SectorRow[]> {
+      source.calls++;
+      if (source.fail) throw new Error("nasdaq down");
+      const filler = Array.from({ length: 3_000 }, (_, i) => ({ symbol: `FILL${i}`, sector: "Miscellaneous", industry: "Filler" }));
+      return [...Object.entries(sectors).map(([symbol, sector]) => ({ symbol, sector, industry: `${sector} industry` })), ...filler];
+    },
+  };
+  return source;
+}

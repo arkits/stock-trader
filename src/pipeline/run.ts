@@ -23,6 +23,7 @@ import { dailySummary } from "./postclose";
 import { reconcile } from "./reconcile";
 import { buildSnapshots } from "./signals";
 import { createUniverse } from "./universe";
+import { type SectorSource, loadSectors, refreshSectors } from "../sectors";
 
 export type AppDeps = {
   config: Config;
@@ -32,6 +33,8 @@ export type AppDeps = {
   news: NewsClient;
   llm: Llm;
   alerts: Alerts;
+  /** Sector classification for the sector cap. */
+  sectors: SectorSource;
   /** Builds the decider for one run, bound to that run's event log. */
   deciderFor: (log: EventLog) => Decider;
   now: Now;
@@ -98,6 +101,10 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     // newer than this run's own review, or the next review would be shown it a second time.
     const newItems = await ingestNews({ db, news: deps.news, universe, log, now: () => now }, runId);
     const [names, tradable] = await Promise.all([universe.names(), universe.symbols()]);
+    // Once a day; on failure the cached copy stays in use.
+    await refreshSectors({ db, source: deps.sectors, log, now: deps.now });
+    const sectors = loadSectors(db);
+    const sectorOf = (symbol: string): string | null => sectors.get(symbol)?.sector ?? null;
     const companyOf = (symbol: string): string | null => names.get(symbol) ?? null;
 
     // 4. Signals for every open thesis.
@@ -186,7 +193,17 @@ export function createRunHandler(deps: AppDeps): RunHandler {
 
     let riskAccount = account;
     let committedCash = 0;
+    const committedBySector = new Map<string, number>();
     const approvedEntries: Position[] = [];
+    const sectorFor = (symbol: string) => {
+      const name = sectorOf(symbol);
+      if (name === null) return null;
+      const others = new Set(
+        [...positions.filter((p) => p.qty >= 1), ...approvedEntries].filter((p) => p.symbol !== symbol && sectorOf(p.symbol) === name).map((p) => p.symbol)
+      );
+      const held = positions.filter((p) => sectorOf(p.symbol) === name).reduce((sum, p) => sum + p.marketValue, 0);
+      return { name, positions: others.size, exposure: held + (committedBySector.get(name) ?? 0) };
+    };
     const handle = async (intent: Intent): Promise<void> => {
       const thesis = getThesis(db, intent.thesisId);
       if (!thesis || thesis.symbol !== intent.symbol) {
@@ -196,6 +213,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       const decision = evaluate({
         intent, thesis, price: priceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
         entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk, regime: market.regime,
+        sector: sectorFor(intent.symbol),
       });
       if (!decision.ok) {
         log.emit({
@@ -212,6 +230,8 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       if (decision.side === "buy") {
         // Reserve before sending: the account figures above are from the start of the run.
         committedCash += decision.qty * decision.limitPrice;
+        const name = sectorOf(intent.symbol);
+        if (name !== null) committedBySector.set(name, (committedBySector.get(name) ?? 0) + decision.qty * decision.limitPrice);
         if (intent.action === "enter") {
           entriesToday++;
           approvedEntries.push({ symbol: intent.symbol, qty: decision.qty, avgEntryPrice: decision.limitPrice, marketValue: 0, currentPrice: decision.limitPrice, unrealizedPlPct: 0 });

@@ -8,7 +8,7 @@ import { equitySnapshots, events, llmCalls, news, orders, runs } from "../../db/
 import { getSetting, setSetting } from "../../db/settings";
 import { createFakeLlm } from "../../llm/fake";
 import { createEventLog } from "../../log/events";
-import { TEST_FIELDS, TEST_SESSION, eventsOf, testConfig } from "../../testing";
+import { TEST_FIELDS, TEST_SESSION, eventsOf, fakeSectors, testConfig } from "../../testing";
 import { closeThesis, createThesis, insertLesson, markEntered, recordReview, reviseThesis } from "../../thesis/store";
 import { RISK_DEFAULTS, RISK_LIMITS, getRisk } from "../../risk/settings";
 import { createAppRouter } from ".";
@@ -22,7 +22,7 @@ function setup(env: Record<string, string> = {}, overrides: Partial<AppDeps> = {
   const fake = createFakeAlpaca({ calendar: [TEST_SESSION] });
   const app = createApp(testConfig(env), {
     db, trading: fake.trading, marketData: fake.marketData, news: fake.news, llm: createFakeLlm(() => keep),
-    now: () => NOW, sleep: async () => {}, alerts: { send: async () => {} }, ...overrides,
+    now: () => NOW, sleep: async () => {}, alerts: { send: async () => {} }, sectors: fakeSectors(), ...overrides,
   });
   const api = createAppRouter().createCaller(app);
   const run = (n: number, over: Partial<typeof runs.$inferInsert> = {}) =>

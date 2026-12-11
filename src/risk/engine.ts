@@ -21,7 +21,8 @@ export type RuleName =
   | "insufficient_cash"
   | "zero_size"
   | "add_limit"
-  | "reward_risk";
+  | "reward_risk"
+  | "sector_cap";
 
 export type RiskInput = {
   intent: Intent;
@@ -40,6 +41,12 @@ export type RiskInput = {
   settings: RiskSettings;
   /** The market regime. Risk-off lowers the invested cap. Defaults to risk_on. */
   regime?: Regime;
+  /**
+   * The symbol's sector and what the account already has in it: `positions` counts other symbols held or approved earlier
+   * in this run, `exposure` is the market value held plus cash committed this run, this symbol's own holding included.
+   * Null when the sector is unknown: no sector cap applies.
+   */
+  sector?: { name: string; positions: number; exposure: number } | null;
 };
 
 export type RiskDecision =
@@ -127,12 +134,23 @@ export function evaluate(input: RiskInput): RiskDecision {
     const why = cap < s.maxInvestedPct ? ` (${regime}: SPY is below its 200-day average)` : "";
     return reject("max_invested", `${usd(invested + input.committedCash)} invested or committed, the limit is ${usd(account.equity * cap)}${why}`);
   }
+  let sectorRoom = Number.POSITIVE_INFINITY;
+  if (input.sector) {
+    const { name, positions: inSector, exposure } = input.sector;
+    if (isEnter && inSector >= s.maxPositionsPerSector) {
+      return reject("sector_cap", `${inSector} positions already in ${name}, the limit is ${s.maxPositionsPerSector}`);
+    }
+    sectorRoom = Math.floor((account.equity * s.maxSectorPct - exposure) / price + EPS);
+    if (sectorRoom <= 0) {
+      return reject("sector_cap", `${usd(exposure)} already in ${name}, the limit is ${usd(account.equity * s.maxSectorPct)}`);
+    }
+  }
   const limitPrice = Math.min(roundPrice(price * (1 + s.entryLimitBufferPct)), floorPrice(entryMaxPrice));
   const affordable = Math.floor((account.cash - input.committedCash) / limitPrice + EPS);
   if (affordable <= 0) {
     return reject("insufficient_cash", `${usd(account.cash - input.committedCash)} of cash left, one share costs ${usd(limitPrice)}`);
   }
-  const qty = Math.min(target, headroom, affordable);
+  const qty = Math.min(target, headroom, affordable, sectorRoom);
   if (qty <= 0) {
     return reject("zero_size", `position limit allows ${byPosition} shares and risk limit ${byRisk}${isEnter ? "" : `, ${held} already held`}`);
   }

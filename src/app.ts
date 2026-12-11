@@ -9,6 +9,7 @@ import { createPipelineDecider } from "./decider/pipeline-decider";
 import { createLlm } from "./llm";
 import { type AppDeps, createRunHandler } from "./pipeline/run";
 import { createRunner } from "./scheduler/runner";
+import { createNasdaqSectorSource } from "./sectors";
 
 export type { AppDeps } from "./pipeline/run";
 export type App = { deps: AppDeps; runner: ReturnType<typeof createRunner> };
@@ -26,6 +27,7 @@ export function createApp(config: Config, overrides: Partial<AppDeps> = {}): App
     news: overrides.news ?? createNewsClient(config.alpaca),
     llm,
     alerts: overrides.alerts ?? createAlerts(config.gotify),
+    sectors: overrides.sectors ?? createNasdaqSectorSource(),
     deciderFor: overrides.deciderFor ?? ((log) => createPipelineDecider({ db, llm, log })),
     now,
     sleep: overrides.sleep,

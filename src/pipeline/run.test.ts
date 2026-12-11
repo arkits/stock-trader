@@ -11,7 +11,7 @@ import { createFakeLlm } from "../llm/fake";
 import { LlmError, type LlmRequest } from "../llm/types";
 import type { RunOutcome } from "../scheduler/runner";
 import type { Slot } from "../scheduler/schedule";
-import { TEST_FIELDS, TEST_SESSION, dailyHistory, eventsOf, testConfig } from "../testing";
+import { TEST_FIELDS, TEST_SESSION, dailyHistory, eventsOf, fakeSectors, testConfig } from "../testing";
 import { closeThesis, createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered } from "../thesis/store";
 import { createRunHandler } from "./run";
 
@@ -27,7 +27,7 @@ const headline = (id: number, symbol: string, createdAt = "2026-12-08T14:50:00.0
   id, createdAt, headline: `${symbol} raises guidance`, summary: "Full-year outlook lifted.", source: "benzinga", url: "https://x", symbols: [symbol],
 });
 
-function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["deciderFor"] } = {}) {
+function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["deciderFor"]; sectors?: Record<string, string> } = {}) {
   const db = openDb(":memory:");
   const fake = createFakeAlpaca({
     assets: ["XYZ", "ABC", "SPY", "QQQ", "IWM"].map((symbol) => ({ symbol, tradable: true, status: "active", exchange: "NASDAQ" })),
@@ -55,9 +55,10 @@ function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["decid
     return answer;
   });
   const alerts: string[] = [];
+  const sectors = fakeSectors(opts.sectors);
   const app = createApp(testConfig({ DRY_RUN: "false", ...opts.env }), {
     db, trading: fake.trading, marketData: fake.marketData, news: fake.news, llm, now: () => clock.t, sleep: async () => {},
-    alerts: { send: async (title) => void alerts.push(title) },
+    alerts: { send: async (title) => void alerts.push(title) }, sectors,
     ...(opts.deciderFor ? { deciderFor: opts.deciderFor } : {}),
   });
   const handler = createRunHandler(app.deps);
@@ -73,7 +74,7 @@ function setup(opts: { env?: Record<string, string>; deciderFor?: AppDeps["decid
   };
   const types = (run?: number) => eventsOf(db).filter((e) => run === undefined || e.runId === run).map((e) => e.type);
   const openStops = (symbol: string) => fake.state.orders.filter((o) => o.symbol === symbol && o.type === "stop" && o.status === "accepted");
-  return { db, fake, clock, answers, llm, alerts, app, tick, advance, types, openStops, events: () => eventsOf(db) };
+  return { db, fake, clock, answers, llm, alerts, sectors, app, tick, advance, types, openStops, events: () => eventsOf(db) };
 }
 
 /** True when `wanted` appears in `all` in this order (other items may sit between). */
@@ -238,6 +239,30 @@ test("entries approved earlier in the run count toward the position limit", asyn
   await s.tick();
   expect(s.fake.state.orders.filter((o) => o.side === "buy").length).toBe(1);
   expect(s.events().filter((e) => e.type === "risk.rejected").map((e) => (e.data as { rule: string }).rule)).toEqual(["max_open_positions"]);
+});
+
+test("the sector cap counts entries approved earlier in the run; another sector is not affected", async () => {
+  const intents: Intent[] = [];
+  const s = setup({ deciderFor: () => ({ decide: async () => intents }), sectors: { XYZ: "Technology", ABC: "Technology" } });
+  saveRiskOverrides(s.db, { maxPositionsPerSector: 1 });
+  for (const symbol of ["XYZ", "ABC"]) {
+    const t = createThesis(s.db, { symbol, fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: s.clock.t });
+    intents.push({ thesisId: t.id, symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
+  }
+  await s.tick();
+  expect(s.fake.state.orders.filter((o) => o.side === "buy").map((o) => o.symbol)).toEqual(["XYZ"]);
+  expect(s.events().filter((e) => e.type === "risk.rejected").map((e) => (e.data as { rule: string }).rule)).toEqual(["sector_cap"]);
+  expect(s.types(1)).toContain("sectors.refreshed");
+});
+
+test("a failed sector download does not fail the run", async () => {
+  const s = setup();
+  s.sectors.fail = true;
+  s.fake.state.news = [headline(1, "XYZ")];
+  const outcome = await s.tick();
+  expect(outcome.status).toBe("ok");
+  expect(s.types(1)).toContain("sectors.refresh_failed");
+  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active" });
 });
 
 test("an intent for a thesis that no longer exists is dropped", async () => {

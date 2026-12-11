@@ -5,7 +5,7 @@ import * as s from "./schema";
 import { getSetting, setSetting } from "./settings";
 
 const TABLES = [
-  "equity_snapshots", "events", "lessons", "llm_calls", "news", "news_symbols", "orders", "runs", "settings",
+  "equity_snapshots", "events", "lessons", "llm_calls", "news", "news_symbols", "orders", "runs", "settings", "symbol_sectors",
   "theses", "thesis_reviews", "thesis_versions",
 ];
 
