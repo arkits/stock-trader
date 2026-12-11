@@ -1,5 +1,6 @@
 import type { Db } from "../db";
 import { mapPool } from "../lib/pool";
+import { floorPrice } from "../lib/price";
 import { type Llm, LlmError } from "../llm/types";
 import type { EventLog } from "../log/events";
 import { headlineCounts, newsForSymbolSince } from "../pipeline/news";
@@ -10,6 +11,18 @@ import { DraftSchema, type Review, ReviewSchema } from "./schemas";
 import type { Candidate, Decider, Intent, RunContext } from "./types";
 
 const clamp01 = (n: number): number => Math.min(1, Math.max(0, n));
+
+/**
+ * The highest entry price at which the target is still `minRewardRisk` times the distance to the stop, when the model's
+ * entryMaxPrice is above it; otherwise null. The risk engine checks reward to risk at the price it buys at, so an entry
+ * near an entryMaxPrice above this would be rejected. Capping it here keeps the thesis consistent with that rule.
+ * Null too when no entry price could satisfy the rule (the target is not above the stop).
+ */
+export function cappedEntryMax(f: Pick<ThesisFields, "entryMaxPrice" | "targetPrice" | "stopPrice">, minRewardRisk: number): number | null {
+  const ceiling = floorPrice((f.targetPrice + minRewardRisk * f.stopPrice) / (1 + minRewardRisk));
+  if (!(ceiling > f.stopPrice) || f.entryMaxPrice <= ceiling) return null;
+  return ceiling;
+}
 
 /**
  * The revision fields worth applying. Nulls mean "unchanged". Values that cannot be right are left out and named:
@@ -39,8 +52,28 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
   const { db, llm, log } = deps;
   const concurrency = deps.concurrency ?? 4;
 
-  async function review(ctx: RunContext, thesis: Thesis): Promise<Intent[]> {
+  /** Lowers `target.entryMaxPrice` in place when it breaks the reward-to-risk rule, and logs it. */
+  function capEntry(ctx: RunContext, symbol: string, thesisId: number | null, fields: ThesisFields, target: Partial<ThesisFields>): void {
+    const capped = cappedEntryMax(fields, ctx.portfolio.minRewardRisk);
+    if (capped === null) return;
+    target.entryMaxPrice = capped;
+    log.emit({
+      type: "thesis.entry_capped", symbol, thesisId: thesisId ?? undefined,
+      message: `entryMaxPrice ${fields.entryMaxPrice} lowered to ${capped}: above it the target ${fields.targetPrice} is under ${ctx.portfolio.minRewardRisk}x the risk to the stop ${fields.stopPrice}`,
+      data: { proposed: fields.entryMaxPrice, capped, targetPrice: fields.targetPrice, stopPrice: fields.stopPrice, minRewardRisk: ctx.portfolio.minRewardRisk },
+    });
+  }
+
+  async function review(ctx: RunContext, original: Thesis): Promise<Intent[]> {
+    let thesis = original;
     const { symbol, id: thesisId } = thesis;
+    // A watched thesis written before the reward-to-risk rule (or under a looser setting) is brought in line first,
+    // so the review sees, and an entry is checked against, the entry limit code will actually honour.
+    if (thesis.status === "watching") {
+      const patch: Partial<ThesisFields> = {};
+      capEntry(ctx, symbol, thesisId, thesis.current, patch);
+      if (patch.entryMaxPrice !== undefined) thesis = reviseThesis(db, thesisId, patch, ctx.runId, ctx.now).thesis;
+    }
     const snapshot = ctx.snapshots[symbol] ?? null;
     const last = snapshot?.price.last ?? null;
     const reviews = lastReviews(db, thesisId, 5);
@@ -72,6 +105,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
       if (ignored.length) {
         log.emit({ type: "thesis.revision_ignored", level: "warn", symbol, thesisId, message: ignored.join("; "), data: { ignored } });
       }
+      if (thesis.status === "watching" && Object.keys(patch).length > 0) capEntry(ctx, thesis.symbol, thesisId, { ...thesis.current, ...patch }, patch);
       if (Object.keys(patch).length > 0) {
         const revised = reviseThesis(db, thesisId, patch, ctx.runId, ctx.now);
         resultingVersion = revised.thesis.currentVersion;
@@ -150,11 +184,13 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
       return [];
     }
 
+    const fields: ThesisFields = { ...d.thesis, confidence: clamp01(d.thesis.confidence), newsIds: candidate.news.map((n) => n.id) };
+    capEntry(ctx, symbol, null, fields, fields);
     let thesis: Thesis;
     try {
       thesis = createThesis(db, {
         symbol,
-        fields: { ...d.thesis, confidence: clamp01(d.thesis.confidence), newsIds: candidate.news.map((n) => n.id) },
+        fields,
         runId: ctx.runId,
         catalystPrice: candidate.snapshot.price.last,
         now: ctx.now,

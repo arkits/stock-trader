@@ -46,3 +46,9 @@
 - **Cache and fallback:** the file is stored in the `symbol_sectors` table and refreshed at most once per ET date (`settings.sectors_fetched_on`). If a download fails, the old copy stays and the next run tries again. A symbol with no known sector is never capped.
 - **Rule:** `sector_cap` (`maxPositionsPerSector` 3, `maxSectorPct` 35%). An entry is refused at the position count. Entries and adds are both sized down to the sector's remaining room. Entries approved earlier in the same run count against the cap.
 - **Alternatives considered:** SEC EDGAR SIC codes (official, but one request per company and a contact-email User-Agent; the codes are coarse), Finnhub (needs a key, one call per symbol, coarse labels), FMP (250 calls a day is too few).
+
+## Fixes after the first live run (2026-12-11)
+
+- **Regime wording.** The prompt no longer says that risk-off lowers the cap. It tells the model to invest up to `portfolio.targetInvestedPct` in every regime, and to let a weak market change *what* it buys (leaders with a catalyst), not *whether* it buys. This matters because the owner set `riskOffInvestedPct` to 100%. The old wording kept the model in cash anyway.
+- **Entry limit kept consistent with reward to risk.** The risk engine checks reward to risk at the price it buys at. A thesis whose `entryMaxPrice` breaks the rule would be rejected near the top of its own range. GKOS, for example, had a target of 288, a stop of 237 and an entry limit of 259, which is only 1.3x at that price. Code now lowers `entryMaxPrice` to `(target + minRewardRisk * stop) / (1 + minRewardRisk)` in three places: on a draft, on a revision, and before each review of a watched thesis. Each change is logged as `thesis.entry_capped`.
+- **Whole-share leftover.** No change. Eight slots of 15% add up to 120% of equity, so the cash cap binds first. A slot's unspent change goes to the next position or to an add.

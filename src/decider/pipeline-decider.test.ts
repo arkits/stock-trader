@@ -9,7 +9,7 @@ import type { SignalSnapshot } from "../pipeline/signals";
 import { NO_MARKET, TEST_FIELDS, TEST_PORTFOLIO, TEST_SESSION, eventsOf, testSnapshot } from "../testing";
 import { createThesis, getOpenThesisBySymbol, getThesis, insertLesson, listOpenTheses, markEntered, recordReview } from "../thesis/store";
 import type { Thesis } from "../thesis/types";
-import { createPipelineDecider } from "./pipeline-decider";
+import { cappedEntryMax, createPipelineDecider } from "./pipeline-decider";
 import type { Candidate, RunContext } from "./types";
 
 const t0 = new Date("2026-12-08T14:45:00.000Z");
@@ -225,6 +225,32 @@ test("a draft with enterNow returns an enter intent for the new thesis", async (
   expect(intents).toEqual([
     { thesisId: getOpenThesisBySymbol(s.db, "NEW")!.id, symbol: "NEW", action: "enter", trimFraction: null, reason: "breakout on approval", source: "draft", closeReason: null },
   ]);
+});
+
+test("cappedEntryMax: the highest entry that keeps the target at minRewardRisk times the risk", () => {
+  // GKOS on 2026-12-11: target 288, stop 237. (288 + 1.5 * 237) / 2.5 = 257.4.
+  expect(cappedEntryMax({ entryMaxPrice: 259, targetPrice: 288, stopPrice: 237 }, 1.5)).toBe(257.4);
+  expect(cappedEntryMax({ entryMaxPrice: 257, targetPrice: 288, stopPrice: 237 }, 1.5)).toBeNull();
+  // A target at or below the stop: no entry could pass, so leave it for the risk engine to refuse.
+  expect(cappedEntryMax({ entryMaxPrice: 100, targetPrice: 95, stopPrice: 96 }, 1.5)).toBeNull();
+});
+
+test("a draft whose entryMaxPrice breaks reward to risk is stored with the capped price and logged", async () => {
+  const s = setup();
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "ok", thesis: { ...draftThesis, entryMaxPrice: 54 }, enterNow: false };
+  await s.decide([s.candidate("NEW", 50)]);
+  // (60 + 1.5 * 47) / 2.5 = 52.2
+  expect(getOpenThesisBySymbol(s.db, "NEW")!.current.entryMaxPrice).toBe(52.2);
+  expect(s.types()).toEqual(["thesis.entry_capped", "thesis.created"]);
+});
+
+test("a watched thesis whose entryMaxPrice breaks reward to risk is capped before it is reviewed", async () => {
+  const s = setup();
+  const t = createThesis(s.db, { symbol: "OLD", fields: { ...TEST_FIELDS, entryMaxPrice: 103, targetPrice: 112, stopPrice: 96 }, runId: 0, catalystPrice: 100, now: t0 });
+  await s.decide([]);
+  // (112 + 1.5 * 96) / 2.5 = 102.4
+  expect(getThesis(s.db, t.id)!.current.entryMaxPrice).toBe(102.4);
+  expect(JSON.parse(s.llm.calls[0]!.user).thesis.entryMaxPrice).toBe(102.4);
 });
 
 test("a draft with decision pass creates nothing", async () => {

@@ -24,7 +24,7 @@ What has beaten the market, and what this bot leans on:
 - Drift after good news. Earnings beats and guidance raises keep drifting for days to weeks, because the market under-reacts. Give those a days or weeks horizon, not intraday.
 - Asymmetry. Code rejects an entry whose target is not at least portfolio.minRewardRisk times as far above the price as the stop is below it. Pick a real target, not one stretched to pass.
 - Cut losers, let winners run. Code trails the stop of every held position: up to the highest close since entry minus a few ATRs, and to the entry price once the position is well in profit. You do not need to trim a winner to protect it.
-- The market regime. market.regime is risk_off when SPY is below its 200-day average, caution when below only its 50-day, risk_on otherwise. In risk_off, code caps the invested share lower (portfolio.targetInvestedPct already shows it) and most breakouts fail: take only the strongest setups. In caution, prefer the leaders.
+- The market regime. market.regime is risk_off when SPY is below its 200-day average, caution when below only its 50-day, risk_on otherwise. The owner sets how much may be invested in each regime, and portfolio.targetInvestedPct is the cap in force now: invest up to it, whatever the regime. A weak market changes what you buy, not whether you buy. In risk_off or caution, favour leaders (stocks outperforming SPY, above their 50-day average) with a real catalyst, and keep stops honest. Do not hold cash only because the market is weak.
 
 Reading the data: dayPct is the move since the previous close and prevDayPct is the move of the session before that. rsVsSpy20dPct is the stock's 20-session return minus SPY's. openingRange is today's first 15-minute bar; it is null before it closes and outside the session. highSinceEntry is the highest close since a held position was entered. Percentages are in percent units (2.5 means +2.5%). Prices are US dollars. Times are UTC. A null means the value was unavailable, not zero. spreadPct comes from a single exchange and is only a rough guide.`;
 
@@ -47,7 +47,7 @@ When the decision is "thesis", fill every field:
 - rationale: why the stock should rise, and why that is not already in the price.
 - horizon: intraday, days, weeks or months: how long the catalyst needs to play out. An intraday position is sold by code at the last tick of the day.
 - reviewBy: a date (YYYY-MM-DD) by which the thesis should have worked.
-- entryMaxPrice: the most you would pay. Code never buys above it.
+- entryMaxPrice: the most you would pay. Code never buys above it. At this price the target must still be at least portfolio.minRewardRisk times as far above it as the stop is below it; code lowers an entryMaxPrice that breaks this.
 - targetPrice: where the thesis is fulfilled. It must be at least portfolio.minRewardRisk times as far above the price as the stop is below it.
 - stopPrice: where you are proven wrong. It must be 1% to 10% below the entry price. Use atrPct so the stop is not inside normal noise.
 - invalidation: one to four observable things that would prove the thesis wrong.
