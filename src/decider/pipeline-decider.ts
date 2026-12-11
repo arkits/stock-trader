@@ -146,7 +146,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     }
     const d = result.data;
     if (d.decision !== "thesis" || !d.thesis) {
-      log.emit({ type: "thesis.passed", symbol, message: d.reason, data: { decision: d.decision, llmCallId: result.callId } });
+      log.emit({ type: "thesis.passed", symbol, message: d.reason, data: { decision: d.decision, bearCase: d.bearCase, llmCallId: result.callId } });
       return [];
     }
 
@@ -166,7 +166,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     }
     log.emit({
       type: "thesis.created", symbol, thesisId: thesis.id, message: `${thesis.current.horizon}: ${thesis.current.catalyst}`,
-      data: { ...thesis.current, catalystPrice: thesis.catalystPrice, enterNow: d.enterNow, reason: d.reason, llmCallId: result.callId },
+      data: { ...thesis.current, catalystPrice: thesis.catalystPrice, enterNow: d.enterNow, reason: d.reason, bearCase: d.bearCase, llmCallId: result.callId },
     });
     if (!d.enterNow) return [];
     return [{ thesisId: thesis.id, symbol, action: "enter", trimFraction: null, reason: d.reason, source: "draft", closeReason: null }];

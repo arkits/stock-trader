@@ -35,11 +35,11 @@ test("base enter: 50 shares at 100.20", () => {
 });
 
 test("risk-limited: stop 90 → floor(500 / 10) = 50; stop 99 → cap by position 50; price 400 stop 380 → min(12, 25) = 12", () => {
-  expect(rule({ ...base, thesis: thesis({ stopPrice: 90 }) })).toBe("ok:50");
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 90, targetPrice: 120 }) })).toBe("ok:50");
   expect(rule({ ...base, thesis: thesis({ stopPrice: 99 }) })).toBe("ok:50");
   expect(rule({ ...base, thesis: thesis({ stopPrice: 92 }) })).toBe("ok:50");
   expect(rule({ ...base, thesis: thesis({ stopPrice: 85 }), price: 94 })).toBe("ok:53");
-  expect(evaluate({ ...base, price: 400, thesis: thesis({ stopPrice: 380, entryMaxPrice: 404 }) })).toEqual({
+  expect(evaluate({ ...base, price: 400, thesis: thesis({ stopPrice: 380, entryMaxPrice: 404, targetPrice: 450 }) })).toEqual({
     ok: true, side: "buy", qty: 12, limitPrice: 400.8,
   });
   expect(rule({ ...base, price: 20, thesis: thesis({ stopPrice: 18, entryMaxPrice: 21 }) })).toBe("ok:250");
@@ -97,6 +97,24 @@ test("invested 60000 → max_invested", () => {
   expect(rule({ ...base, positions: [position("BIG", 600)] })).toBe("max_invested");
 });
 
+test("an entry needs the target at least minRewardRisk times the risk; adds do not", () => {
+  // Price 100, stop 96: 4 of risk, so the target must be at least 106.
+  expect(rule({ ...base, thesis: thesis({ targetPrice: 106 }) })).toBe("ok:50");
+  expect(rule({ ...base, thesis: thesis({ targetPrice: 105.9 }) })).toBe("reward_risk");
+  expect(rule({ ...base, intent: intent("add"), thesis: active({ targetPrice: 101 }), positions: [position("XYZ", 20)] })).toBe("ok:30");
+});
+
+test("risk_off lowers the invested cap to riskOffInvestedPct; caution and risk_on keep maxInvestedPct", () => {
+  // 26000 invested: the 30% risk-off cap leaves room for 40 shares at 100; the 60% cap does not bind.
+  const in26k = { ...base, positions: [position("BIG", 260)] };
+  expect(rule({ ...in26k, regime: "risk_off" })).toBe("ok:40");
+  expect(rule({ ...in26k, regime: "caution" })).toBe("ok:50");
+  expect(rule({ ...base, positions: [position("BIG", 300)], regime: "risk_off" })).toBe("max_invested");
+  expect(evaluate({ ...base, positions: [position("BIG", 300)], regime: "risk_off" })).toMatchObject({ detail: expect.stringContaining("risk_off") });
+  // A cap already lower than the risk-off one stays in force.
+  expect(rule({ ...in26k, regime: "risk_off", settings: { ...RISK_DEFAULTS, maxInvestedPct: 0.2 } })).toBe("max_invested");
+});
+
 test("cash 1000 → floor(1000 / 100.2) = 9 shares; cash 50 → insufficient_cash", () => {
   expect(rule(withAccount({ cash: 1000 }))).toBe("ok:9");
   expect(rule(withAccount({ cash: 50 }))).toBe("insufficient_cash");
@@ -109,7 +127,7 @@ test("committedCash reduces both headroom and cash", () => {
 });
 
 test("price 60000 → zero_size", () => {
-  expect(rule({ ...base, price: 60_000, thesis: thesis({ stopPrice: 57_600, entryMaxPrice: 61_000 }) })).toBe("zero_size");
+  expect(rule({ ...base, price: 60_000, thesis: thesis({ stopPrice: 57_600, entryMaxPrice: 61_000, targetPrice: 70_000 }) })).toBe("zero_size");
 });
 
 test("add tops up to target minus held; a second add → add_limit", () => {

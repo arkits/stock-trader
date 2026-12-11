@@ -209,7 +209,7 @@ test("one failing review does not stop the others", async () => {
 
 test("a draft with decision thesis creates a watching thesis with the candidate news ids", async () => {
   const s = setup();
-  s.drafts.NEW = { decision: "thesis", reason: "real catalyst", thesis: draftThesis, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "real catalyst", thesis: draftThesis, enterNow: false };
   expect(await s.decide([s.candidate("NEW", 50)])).toEqual([]);
   expect(s.llm.calls.map((c) => [c.purpose, c.tier, c.symbol])).toEqual([["thesis.draft", "strong", "NEW"]]);
   expect(getOpenThesisBySymbol(s.db, "NEW")).toMatchObject({
@@ -220,7 +220,7 @@ test("a draft with decision thesis creates a watching thesis with the candidate 
 
 test("a draft with enterNow returns an enter intent for the new thesis", async () => {
   const s = setup();
-  s.drafts.NEW = { decision: "thesis", reason: "breakout on approval", thesis: draftThesis, enterNow: true };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "breakout on approval", thesis: draftThesis, enterNow: true };
   const intents = await s.decide([s.candidate("NEW")]);
   expect(intents).toEqual([
     { thesisId: getOpenThesisBySymbol(s.db, "NEW")!.id, symbol: "NEW", action: "enter", trimFraction: null, reason: "breakout on approval", source: "draft", closeReason: null },
@@ -229,7 +229,7 @@ test("a draft with enterNow returns an enter intent for the new thesis", async (
 
 test("a draft with decision pass creates nothing", async () => {
   const s = setup();
-  s.drafts.NEW = { decision: "pass", reason: "already priced in", thesis: null, enterNow: true };
+  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "already priced in", thesis: null, enterNow: true };
   expect(await s.decide([s.candidate("NEW")])).toEqual([]);
   expect(getOpenThesisBySymbol(s.db, "NEW")).toBeNull();
   expect(s.types()).toEqual(["thesis.passed"]);
@@ -238,7 +238,7 @@ test("a draft with decision pass creates nothing", async () => {
 test("a failed draft is logged and the other candidates still run", async () => {
   const s = setup();
   s.drafts.BAD = new LlmError("timeout", "slow");
-  s.drafts.NEW = { decision: "thesis", reason: "ok", thesis: draftThesis, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "ok", thesis: draftThesis, enterNow: false };
   await s.decide([s.candidate("BAD"), s.candidate("NEW")]);
   expect(getOpenThesisBySymbol(s.db, "NEW")).not.toBeNull();
   expect(eventsOf(s.db).filter((e) => e.type === "thesis.draft_failed").map((e) => [e.symbol, e.level])).toEqual([["BAD", "warn"]]);
@@ -270,7 +270,7 @@ test("the review prompt user payload contains thesis, reviews, news, snapshot, p
 
 test("the draft prompt carries the same guardrails and the candidate's news", async () => {
   const s = setup();
-  s.drafts.NEW = { decision: "pass", reason: "no", thesis: null, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false };
   await s.decide([s.candidate("NEW")]);
   const call = s.llm.calls[0]!;
   for (const phrase of [/long only/i, /position size/i, /1% and 10%/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);

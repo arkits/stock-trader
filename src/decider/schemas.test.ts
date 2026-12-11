@@ -27,7 +27,7 @@ test("every schema converts to draft-07 with all keys required", () => {
 });
 
 test("a pass draft and a keep review parse with nulls", () => {
-  expect(DraftSchema.parse({ decision: "pass", reason: "noise", thesis: null, enterNow: false }).thesis).toBeNull();
+  expect(DraftSchema.parse({ bearCase: "b", decision: "pass", reason: "noise", thesis: null, enterNow: false }).thesis).toBeNull();
   expect(
     ReviewSchema.parse({ verdict: "keep", action: "none", trimFraction: null, whatChanged: "", reason: "", confidence: 0.5, revision: null }).revision
   ).toBeNull();

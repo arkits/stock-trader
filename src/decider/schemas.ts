@@ -31,6 +31,8 @@ export const TriageSchema = z.object({
 });
 
 export const DraftSchema = z.object({
+  // First, so the model argues against the trade before it decides.
+  bearCase: z.string(),
   decision: z.enum(["thesis", "pass"]),
   reason: z.string(),
   thesis: ThesisDraftFields.nullable(),

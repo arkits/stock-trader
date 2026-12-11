@@ -1,0 +1,41 @@
+# Strategy upgrades to beat SPY
+
+**Why:** the owner's goal is to beat SPY. I reviewed open-source LLM trading bots and published research on short-horizon equity strategies, then brought the ideas that fit this bot's design into it. The model proposes, and code enforces.
+
+## What I looked at
+
+| Source | Idea taken |
+|---|---|
+| TauricResearch/TradingAgents (arXiv 2412.20138), virattt/ai-hedge-fund | Bull/bear debate before a trade. Here it is a cheap version: a required `bearCase` in the same draft call, not extra agents. |
+| Zarattini, Barbon & Aziz, "A Profitable Day Trading Strategy for the U.S. Equity Market" (SSRN 4729284); QuantConnect replication | "Stocks in play" (news plus heavy relative volume) breaking above the opening-range high give the best intraday follow-through. |
+| Jegadeesh & Titman momentum; relative-strength practice | Leaders keep leading. The model now sees each stock's 20-day return against SPY's. |
+| Post-earnings-announcement drift literature | Beats and guidance raises drift for days to weeks. The prompt asks for longer horizons on these. The anomaly is weak in liquid names, so this is guidance, not a rule. |
+| Faber / 200-day moving average studies | Regime filter: SPY under its 200-day average means lower exposure. This cuts drawdowns more than it raises returns. |
+| Chandelier exit, breakeven stops (trend-following practice) | Code trails stops, so winners run and gains are locked in. |
+
+## What changed
+
+**Rules in code** (in `src/risk/settings.ts`, editable on the Settings page):
+- `trailAtrMultiple` (3): the stop rises to the highest close since entry minus 3 ATRs. See `src/thesis/trailing.ts`.
+- `breakevenAtR` (1.5): at 1.5R of profit, the stop rises to the entry price.
+- Trailed stops are never lowered, and never set closer than `minStopPct` below the price. They apply only while the market is open, and the broker order is updated in the same run (`ensureStops`).
+- `riskOffInvestedPct` (0.3): while SPY is below its 200-day average, the invested cap is the lower of this and `maxInvestedPct`. The `max_invested` rejection names the regime.
+- `minRewardRisk` (1.5): an entry is rejected (`reward_risk`) unless the distance to the target is at least 1.5 times the distance to the stop. Adds are exempt.
+
+**Signals** (`src/pipeline/signals.ts`):
+- The `market.regime` and SPY's position against its 200-day average.
+- `trend.vsSma200Pct` and `trend.rsVsSpy20dPct`.
+- `openingRange`, the first 15-minute bar once it has closed, and `vsOpeningRangeHighPct`.
+- `price.highSinceEntry`.
+- A `market.regime` event is logged every run, and each trailed stop logs `stop.trailed`.
+
+**Prompts:**
+- The mandate is now "beat SPY", and the prompt lists what has beaten the market: leaders, stocks in play above their opening range, drift after good news, asymmetry, cutting losers and letting code trail winners, and the regime.
+- Drafts must write `bearCase` first.
+- Reviews are told that code trails stops, so there's no need to trim only to protect a winner. They're also told to free up capital from laggards that are underperforming SPY.
+
+## Not done, and why
+- **Sector or correlation cap.** Alpaca gives no sector data. It would need another data source.
+- **Catalyst-type tagging with per-type results.** Worth doing next. It needs a schema migration and a few weeks of trades before it means anything.
+- **Separate bear agent or debate rounds.** These cost more model calls. Try them if `bearCase` alone doesn't cut bad entries.
+- **Backtesting.** The bot has no historical news replay, so these changes are judged forward, on the paper account. Compare `stop.trailed` exits and `reward_risk` rejections in the reflections.

@@ -1,5 +1,5 @@
 import type { Account, CalendarDay, NewsItem, Position } from "../alpaca/types";
-import type { MarketContext, SignalSnapshot } from "../pipeline/signals";
+import type { MarketContext, Regime, SignalSnapshot } from "../pipeline/signals";
 import type { Slot } from "../scheduler/schedule";
 import type { CloseReason, Thesis } from "../thesis/types";
 
@@ -39,12 +39,15 @@ export type Portfolio = {
   equity: number;
   cash: number;
   investedPct: number;
+  /** The invested cap in force: lower in a risk-off market. */
   targetInvestedPct: number;
+  regime: Regime;
   openPositions: number;
   maxOpenPositions: number;
   maxPositionPct: number;
   maxAdds: number;
   minConfidence: number;
+  minRewardRisk: number;
 };
 
 /**

@@ -1,6 +1,7 @@
 import type { Bar, CalendarDay } from "./alpaca/types";
-import { type MarketContext, type SignalSnapshot, computeSnapshot } from "./pipeline/signals";
+import { type MarketContext, NO_MARKET as SIGNALS_NO_MARKET, type SignalSnapshot, computeSnapshot } from "./pipeline/signals";
 import type { ThesisFields } from "./thesis/types";
+import type { Portfolio } from "./decider/types";
 import type { Db } from "./db";
 import { events } from "./db/schema";
 import { type Config, loadConfig } from "./config";
@@ -29,7 +30,7 @@ export function dailyHistory(count: number, close = 100, volume = 1_000_000): Ba
 }
 
 export const TEST_SESSION: CalendarDay = { date: "2026-12-08", open: "2026-12-08T14:30:00.000Z", close: "2026-12-08T21:00:00.000Z" };
-export const NO_MARKET: MarketContext = { spyPrice: null, spyDayPct: null, qqqDayPct: null, iwmDayPct: null, spyVsSma50Pct: null };
+export const NO_MARKET: MarketContext = SIGNALS_NO_MARKET;
 
 /** A snapshot with the given last price and optional price-field overrides; everything else is null. */
 export function testSnapshot(symbol: string, last: number | null = 100, price: Partial<SignalSnapshot["price"]> = {}): SignalSnapshot {
@@ -46,7 +47,7 @@ export const TEST_FIELDS: ThesisFields = {
 };
 
 /** A portfolio block for decider tests: an empty account with the default limits. */
-export const TEST_PORTFOLIO = {
-  equity: 100_000, cash: 100_000, investedPct: 0, targetInvestedPct: 60, openPositions: 0, maxOpenPositions: 8,
-  maxPositionPct: 5, maxAdds: 1, minConfidence: 0.6,
+export const TEST_PORTFOLIO: Portfolio = {
+  equity: 100_000, cash: 100_000, investedPct: 0, targetInvestedPct: 60, regime: "risk_on", openPositions: 0, maxOpenPositions: 8,
+  maxPositionPct: 5, maxAdds: 1, minConfidence: 0.6, minRewardRisk: 1.5,
 };

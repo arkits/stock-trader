@@ -17,7 +17,7 @@ import { createRunHandler } from "./run";
 
 const keep = { verdict: "keep", action: "none", trimFraction: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
 const draft = (over: Record<string, unknown> = {}, enterNow = true) => ({
-  decision: "thesis", reason: "clean catalyst", enterNow,
+  bearCase: "the move could fade", decision: "thesis", reason: "clean catalyst", enterNow,
   thesis: {
     catalyst: "Raised guidance", rationale: "Estimates move up", horizon: "days", reviewBy: "2026-12-15", entryMaxPrice: 101, targetPrice: 112,
     stopPrice: 96, invalidation: ["Guidance walked back"], confidence: 0.7, ...over,
@@ -112,6 +112,31 @@ test("second tick: review says exit → stop cancelled, market sell, thesis clos
   expect(s.openStops("XYZ")).toEqual([]);
   expect(s.db.select().from(orders).all().map((o) => [o.role, o.status])).toEqual([["entry", "filled"], ["stop", "canceled"], ["exit", "filled"]]);
   expect(outcome.summary).toMatchObject({ newsInserted: 0, candidates: 0, reviews: 1, intents: 1, ordersSubmitted: 1 });
+});
+
+test("a position up 1.5R gets its stop trailed by code, at the broker too, while the model only said keep", async () => {
+  const s = setup();
+  s.fake.state.news = [headline(1, "XYZ")];
+  await s.tick();
+  const thesis = getOpenThesisBySymbol(s.db, "XYZ")!;
+  s.advance(15);
+  s.fake.state.trades.XYZ = 110; // entry 100, stop 96: 2.5R up
+  await s.tick();
+  const stop = getThesis(s.db, thesis.id)!.current.stopPrice;
+  expect(stop).toBeGreaterThanOrEqual(100);
+  expect(stop).toBeLessThanOrEqual(110 * 0.99);
+  expect(s.types(2)).toContain("stop.trailed");
+  expect(s.openStops("XYZ").map((o) => [o.qty, o.stopPrice])).toEqual([[50, stop]]);
+  // A third run at the same price moves nothing.
+  s.advance(15);
+  await s.tick();
+  expect(s.types(3)).not.toContain("stop.trailed");
+});
+
+test("the market regime is logged every run", async () => {
+  const s = setup();
+  await s.tick();
+  expect(s.events().find((e) => e.type === "market.regime")).toMatchObject({ data: { regime: "risk_on" } });
 });
 
 test("a rejected intent emits risk.rejected with the rule and submits nothing", async () => {

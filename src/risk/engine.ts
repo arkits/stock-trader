@@ -1,5 +1,6 @@
 import type { Account, Position } from "../alpaca/types";
-import type { RiskSettings } from "./settings";
+import { type RiskSettings, investedCapFor } from "./settings";
+import type { Regime } from "../pipeline/signals";
 import type { Intent } from "../decider/types";
 import { floorPrice, roundPrice } from "../lib/price";
 import type { Thesis } from "../thesis/types";
@@ -19,7 +20,8 @@ export type RuleName =
   | "max_invested"
   | "insufficient_cash"
   | "zero_size"
-  | "add_limit";
+  | "add_limit"
+  | "reward_risk";
 
 export type RiskInput = {
   intent: Intent;
@@ -36,6 +38,8 @@ export type RiskInput = {
   stoppedOutRecently: boolean;
   minutesToClose: number | null;
   settings: RiskSettings;
+  /** The market regime. Risk-off lowers the invested cap. Defaults to risk_on. */
+  regime?: Regime;
 };
 
 export type RiskDecision =
@@ -100,14 +104,28 @@ export function evaluate(input: RiskInput): RiskDecision {
     return reject("stop_invalid", `stop ${stopPrice} must be between ${usd(lowestStop)} and ${usd(highestStop)} for a price of ${usd(price)}`);
   }
 
+  if (isEnter) {
+    const reward = thesis.current.targetPrice - price;
+    const riskPerShare = price - stopPrice;
+    if (reward < s.minRewardRisk * riskPerShare - EPS) {
+      return reject(
+        "reward_risk",
+        `target ${usd(thesis.current.targetPrice)} is ${(reward / riskPerShare).toFixed(2)}x the risk to the stop from ${usd(price)}, entries need ${s.minRewardRisk}x`
+      );
+    }
+  }
+
   const byPosition = Math.floor((account.equity * s.maxPositionPct) / price + EPS);
   const byRisk = Math.floor((account.equity * s.riskPerTradePct) / (price - stopPrice) + EPS);
   const target = Math.min(byPosition, byRisk) - (isEnter ? 0 : held);
 
   const invested = input.positions.reduce((sum, p) => sum + p.marketValue, 0);
-  const headroom = Math.floor((account.equity * s.maxInvestedPct - invested - input.committedCash) / price + EPS);
+  const regime = input.regime ?? "risk_on";
+  const cap = investedCapFor(s, regime);
+  const headroom = Math.floor((account.equity * cap - invested - input.committedCash) / price + EPS);
   if (headroom <= 0) {
-    return reject("max_invested", `${usd(invested + input.committedCash)} invested or committed, the limit is ${usd(account.equity * s.maxInvestedPct)}`);
+    const why = cap < s.maxInvestedPct ? ` (${regime}: SPY is below its 200-day average)` : "";
+    return reject("max_invested", `${usd(invested + input.committedCash)} invested or committed, the limit is ${usd(account.equity * cap)}${why}`);
   }
   const limitPrice = Math.min(roundPrice(price * (1 + s.entryLimitBufferPct)), floorPrice(entryMaxPrice));
   const affordable = Math.floor((account.cash - input.committedCash) / limitPrice + EPS);

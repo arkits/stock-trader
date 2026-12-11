@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/trpc";
 
-type Unit = "pct" | "count" | "ratio" | "minutes" | "days";
+type Unit = "pct" | "count" | "ratio" | "minutes" | "days" | "multiple";
 
 /** Display order and wording. `pct` fields are stored as fractions and edited as percents. */
 const FIELDS = [
@@ -23,6 +23,10 @@ const FIELDS = [
   { key: "cooldownTradingDays", label: "Cooldown after a stop", unit: "days", note: "before re-entering" },
   { key: "watchTtlTradingDays", label: "Watch expires after", unit: "days", note: "if never entered" },
   { key: "entryLimitBufferPct", label: "Limit above last price", unit: "pct", note: "for entry orders" },
+  { key: "minRewardRisk", label: "Lowest reward to risk", unit: "multiple", note: "target vs stop distance, for entries" },
+  { key: "trailAtrMultiple", label: "Trailing stop", unit: "multiple", note: "ATRs under the highest close since entry" },
+  { key: "breakevenAtR", label: "Stop to breakeven at", unit: "multiple", note: "times the initial risk in profit" },
+  { key: "riskOffInvestedPct", label: "Invested when SPY < 200-day", unit: "pct", note: "of equity, at most" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; unit: Unit; note: string }>;
 
 type Key = (typeof FIELDS)[number]["key"];
@@ -37,6 +41,7 @@ function show(unit: Unit, v: number) {
     case "pct": return `${toInput(unit, v)}%`;
     case "minutes": return `${v} min`;
     case "days": return `${v} trading day${v === 1 ? "" : "s"}`;
+    case "multiple": return `${v}×`;
     default: return String(v);
   }
 }

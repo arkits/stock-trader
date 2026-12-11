@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { createFakeAlpaca } from "../alpaca/fake";
 import type { Bar } from "../alpaca/types";
-import { type MarketContext, buildSnapshots, computeSnapshot } from "./signals";
+import { type MarketContext, NO_MARKET, buildSnapshots, computeSnapshot, regimeOf } from "./signals";
 
 const session = { date: "2026-12-08", open: "2026-12-08T14:30:00.000Z", close: "2026-12-08T21:00:00.000Z" };
 const midSession = new Date("2026-12-08T17:45:00.000Z");
-const noMarket: MarketContext = { spyPrice: null, spyDayPct: null, qqqDayPct: null, iwmDayPct: null, spyVsSma50Pct: null };
+const noMarket: MarketContext = NO_MARKET;
 
 /** `count` completed daily bars ending the day before the session, oldest first. */
 function history(count: number, close = 100, volume = 1_000_000): Bar[] {
@@ -96,11 +96,14 @@ test("relToSpyDayPct is dayPct minus market.spyDayPct", () => {
 
 test("a symbol with no bars yields all-null numeric fields and no throw", () => {
   const snap = computeSnapshot({ ...base, daily: [], last: null });
-  expect(snap.price).toEqual({ last: null, dayPct: null, prevDayPct: null, gapPct: null, sinceReviewPct: null, sinceCatalystPct: null });
+  expect(snap.price).toEqual({ last: null, dayPct: null, prevDayPct: null, gapPct: null, sinceReviewPct: null, sinceCatalystPct: null, highSinceEntry: null });
   expect(snap.volume).toEqual({ today: null, avg20d: null, relative: null, avgDollarVolume20d: null });
   expect(snap.trend).toEqual({
-    vsSma20Pct: null, vsSma50Pct: null, ret5dPct: null, ret20dPct: null, rsi14: null, atrPct: null, vs52wHighPct: null,
+    vsSma20Pct: null, vsSma50Pct: null, vsSma200Pct: null, ret5dPct: null, ret20dPct: null, rsi14: null, atrPct: null, vs52wHighPct: null,
+    rsVsSpy20dPct: null,
   });
+  expect(snap.openingRange).toBeNull();
+  expect(snap.vsOpeningRangeHighPct).toBeNull();
   expect(snap.intraday).toEqual([]);
   expect(snap.relToSpyDayPct).toBeNull();
   expect(snap.spreadPct).toBeNull();
@@ -159,4 +162,40 @@ test("prevDayPct is the last completed session's close against the one before", 
   expect(computeSnapshot({ ...base, daily }).price.prevDayPct).toBeCloseTo(-6);
   expect(computeSnapshot({ ...base, daily: [...daily, todayBar()] }).price.prevDayPct).toBeCloseTo(-6);
   expect(computeSnapshot({ ...base, daily: history(1) }).price.prevDayPct).toBeNull();
+});
+
+test("regimeOf: below the 200-day is risk_off, below only the 50-day is caution, unknown is risk_on", () => {
+  expect(regimeOf(-1, -0.5)).toBe("risk_off");
+  expect(regimeOf(2, -0.1)).toBe("risk_off");
+  expect(regimeOf(-1, 3)).toBe("caution");
+  expect(regimeOf(1, 3)).toBe("risk_on");
+  expect(regimeOf(null, null)).toBe("risk_on");
+});
+
+test("rsVsSpy20dPct is the 20-day return minus SPY's", () => {
+  // history(30) is flat at 100, so the 20-day return is the move to the last price: +5%.
+  const snap = computeSnapshot({ ...base, daily: [...history(30), todayBar()], market: { ...noMarket, spyRet20dPct: 2 } });
+  expect(snap.trend.ret20dPct).toBeCloseTo(5);
+  expect(snap.trend.rsVsSpy20dPct).toBeCloseTo(3);
+});
+
+test("highSinceEntry uses closes after the entry day and the current price", () => {
+  const bars = history(10);
+  bars[7] = { ...bars[7]!, c: 130, h: 140 }; // the entry day: its high must not count
+  bars[8] = { ...bars[8]!, c: 120, h: 125 };
+  const snap = computeSnapshot({ ...base, daily: bars, enteredAt: bars[7]!.t });
+  expect(snap.price.highSinceEntry).toBe(120);
+  expect(computeSnapshot({ ...base, daily: bars, enteredAt: bars[7]!.t, last: 150 }).price.highSinceEntry).toBe(150);
+  expect(computeSnapshot({ ...base, daily: bars }).price.highSinceEntry).toBeNull();
+});
+
+test("the opening range is today's first 15-minute bar, once it has closed", () => {
+  const first: Bar = { t: "2026-12-08T14:30:00Z", o: 100, h: 102, l: 99, c: 101, v: 1000 };
+  const snap = computeSnapshot({ ...base, daily: [...history(30), todayBar()], sessionBars: [first] });
+  expect(snap.openingRange).toEqual({ high: 102, low: 99 });
+  expect(snap.vsOpeningRangeHighPct).toBeCloseTo((105 / 102 - 1) * 100);
+  const forming = computeSnapshot({ ...base, daily: [...history(30), todayBar()], sessionBars: [first], now: new Date("2026-12-08T14:40:00Z") });
+  expect(forming.openingRange).toBeNull();
+  const late = computeSnapshot({ ...base, daily: [...history(30), todayBar()], sessionBars: [{ ...first, t: "2026-12-08T14:45:00Z" }] });
+  expect(late.openingRange).toBeNull();
 });

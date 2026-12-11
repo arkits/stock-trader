@@ -17,6 +17,14 @@ export type RiskSettings = {
   entryLimitBufferPct: number;
   /** How many times one thesis may be added to after the entry. */
   maxAdds: number;
+  /** Chandelier trailing stop: code raises a held stop to the highest close since entry minus this many ATRs. */
+  trailAtrMultiple: number;
+  /** Once a position is up this many times its initial risk (entry minus entry stop), code raises the stop to the entry. */
+  breakevenAtR: number;
+  /** The invested cap while SPY is below its 200-day average. The lower of this and maxInvestedPct applies. */
+  riskOffInvestedPct: number;
+  /** An entry needs its target at least this many times as far above the price as its stop is below it. */
+  minRewardRisk: number;
 };
 
 export type RiskOverrides = Partial<RiskSettings>;
@@ -37,6 +45,10 @@ export const RISK_DEFAULTS: RiskSettings = {
   watchTtlTradingDays: 3,
   entryLimitBufferPct: 0.002,
   maxAdds: 1,
+  trailAtrMultiple: 3,
+  breakevenAtR: 1.5,
+  riskOffInvestedPct: 0.3,
+  minRewardRisk: 1.5,
 };
 
 /** What each limit may be set to: above 0, at most `max`. Anything outside is almost certainly a typo. */
@@ -55,6 +67,10 @@ export const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true
   watchTtlTradingDays: { max: 30, whole: true },
   entryLimitBufferPct: { max: 0.05 },
   maxAdds: { max: 10, whole: true },
+  trailAtrMultiple: { max: 20 },
+  breakevenAtR: { max: 20 },
+  riskOffInvestedPct: { max: 1 },
+  minRewardRisk: { max: 20 },
 };
 
 const KEY = "risk";
@@ -95,6 +111,11 @@ export function readRiskOverrides(db: Db): RiskOverrides {
 /** The limits in force: code defaults, then whatever the owner saved. Read at the start of every run. */
 export function getRisk(db: Db): RiskSettings {
   return { ...RISK_DEFAULTS, ...readRiskOverrides(db) };
+}
+
+/** The invested cap in force for a market regime: lower while SPY is below its 200-day average. */
+export function investedCapFor(s: RiskSettings, regime: "risk_on" | "caution" | "risk_off"): number {
+  return regime === "risk_off" ? Math.min(s.maxInvestedPct, s.riskOffInvestedPct) : s.maxInvestedPct;
 }
 
 /**

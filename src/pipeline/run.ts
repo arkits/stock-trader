@@ -6,16 +6,17 @@ import type { Db } from "../db";
 import { equitySnapshots, events, llmCalls, orders, theses } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
 import { type Decider, type Intent, LLM_FAILURE_EVENTS, LLM_SUCCESS_EVENTS, type RunContext } from "../decider/types";
-import { type ExecDeps, type TradeGate, executeDecision } from "../execution/executor";
+import { type ExecDeps, type TradeGate, ensureStops, executeDecision } from "../execution/executor";
 import { etDate, tradingDaysBetween } from "../lib/time";
 import type { Llm } from "../llm/types";
 import { type EventLog, type Now, createEventLog } from "../log/events";
 import { evaluate } from "../risk/engine";
-import { getRisk } from "../risk/settings";
+import { getRisk, investedCapFor } from "../risk/settings";
 import type { RunHandler } from "../scheduler/runner";
 import { mergeIntents, ruleIntents } from "../thesis/rules";
 import { writePostmortems } from "../thesis/postmortem";
-import { getThesis, lastReviews, listOpenTheses } from "../thesis/store";
+import { getThesis, lastReviews, listOpenTheses, reviseThesis } from "../thesis/store";
+import { trailingStop } from "../thesis/trailing";
 import { discover } from "./discovery";
 import { ingestNews } from "./news";
 import { dailySummary } from "./postclose";
@@ -38,6 +39,7 @@ export type AppDeps = {
 };
 
 const DAY_MS = 86_400_000;
+const fmtPct = (v: number | null): string => (v === null ? "n/a" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`);
 /**
  * How far back the post-close run looks for closed theses with no lesson. Wider than one session on purpose: a thesis can
  * close before the open (a watch that expired in the pre-market run), and a post-mortem whose model call failed is retried
@@ -100,11 +102,18 @@ export function createRunHandler(deps: AppDeps): RunHandler {
 
     // 4. Signals for every open thesis.
     const openTheses = listOpenTheses(db);
-    const refs: Record<string, { priceAtLastReview: number | null; priceAtCatalyst: number | null }> = {};
+    const refs: Record<string, { priceAtLastReview: number | null; priceAtCatalyst: number | null; enteredAt: string | null }> = {};
     for (const thesis of openTheses) {
-      refs[thesis.symbol] = { priceAtLastReview: lastReviews(db, thesis.id, 1)[0]?.price ?? null, priceAtCatalyst: thesis.catalystPrice };
+      refs[thesis.symbol] = {
+        priceAtLastReview: lastReviews(db, thesis.id, 1)[0]?.price ?? null, priceAtCatalyst: thesis.catalystPrice, enteredAt: thesis.enteredAt,
+      };
     }
     const { snapshots, market } = await buildSnapshots(deps, openTheses.map((t) => t.symbol), refs, session);
+    const investedCap = investedCapFor(risk, market.regime);
+    log.emit({
+      type: "market.regime", message: `${market.regime}: SPY ${fmtPct(market.spyVsSma50Pct)} vs its 50-day, ${fmtPct(market.spyVsSma200Pct)} vs its 200-day`,
+      data: { regime: market.regime, spyVsSma50Pct: market.spyVsSma50Pct, spyVsSma200Pct: market.spyVsSma200Pct, investedCapPct: investedCap * 100 },
+    });
 
     // 5. Discovery. After the close there is nothing to act on until tomorrow's pre-market run.
     const candidates =
@@ -121,18 +130,39 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       equity: account.equity,
       cash: account.cash,
       investedPct: account.equity > 0 ? (investedNow / account.equity) * 100 : 0,
-      targetInvestedPct: risk.maxInvestedPct * 100,
+      targetInvestedPct: investedCap * 100,
+      regime: market.regime,
       openPositions: positions.filter((p) => p.qty >= 1).length,
       maxOpenPositions: risk.maxOpenPositions,
       maxPositionPct: risk.maxPositionPct * 100,
       maxAdds: risk.maxAdds,
       minConfidence: risk.minConfidence,
+      minRewardRisk: risk.minRewardRisk,
     };
     const ctx: RunContext = {
       runId, slot, now, session, account, positions, openTheses, candidates, snapshots, market, tradingDaysSince, companyOf, portfolio,
     };
     const proposed = await deps.deciderFor(log).decide(ctx);
     const intents = mergeIntents(proposed, ruleIntents(ctx, db, log, { watchTtlTradingDays: risk.watchTtlTradingDays }));
+
+    // 6b. Trailing stops: code locks in gains on held positions whatever the model said. Only while the market is open,
+    // so a thin pre-market print never moves a stop. The broker orders follow in ensureStops after execution.
+    let trailed = 0;
+    if (clock.isOpen) {
+      const exiting = new Set(intents.filter((i) => i.action === "exit").map((i) => i.thesisId));
+      for (const thesis of listOpenTheses(db)) {
+        if (exiting.has(thesis.id)) continue;
+        const trail = trailingStop(thesis, snapshots[thesis.symbol], risk);
+        if (!trail) continue;
+        reviseThesis(db, thesis.id, { stopPrice: trail.stopPrice }, runId, now);
+        trailed++;
+        log.emit({
+          type: "stop.trailed", symbol: thesis.symbol, thesisId: thesis.id,
+          message: `stop raised ${thesis.current.stopPrice} → ${trail.stopPrice} (${trail.rule}: ${trail.detail})`,
+          data: { from: thesis.current.stopPrice, to: trail.stopPrice, rule: trail.rule, last: snapshots[thesis.symbol]?.price.last ?? null },
+        });
+      }
+    }
 
     // 7. Risk and execution: sells first, so exits never wait behind entries and their cash is visible to the buys.
     const priced = intents.length ? await deps.marketData.getLatestTrades([...new Set(intents.map((i) => i.symbol))]) : {};
@@ -165,7 +195,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       }
       const decision = evaluate({
         intent, thesis, price: priceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
-        entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk,
+        entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk, regime: market.regime,
       });
       if (!decision.ok) {
         log.emit({
@@ -203,6 +233,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       [riskAccount, positions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
     }
     for (const intent of buys) await handle(intent);
+    if (trailed > 0) await ensureStops(exec, runId, tradeGate(deps, slot.canTrade, clock.isOpen));
 
     // 8. Wrap-up.
     const [endAccount, endPositions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
