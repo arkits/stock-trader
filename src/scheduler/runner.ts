@@ -6,7 +6,8 @@ import type { Db } from "../db";
 import { runs } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
 import { etDate } from "../lib/time";
-import { type Now, createEventLog } from "../log/events";
+import { type Now, type Report, createEventLog } from "../log/events";
+import { heartbeat, inNewTrace, traceRun } from "../monitoring";
 import { type Slot, buildDaySchedule, dueSlot } from "./schedule";
 
 export type RunOutcome = { status: "ok" | "partial"; summary: Record<string, unknown> };
@@ -29,6 +30,8 @@ export function createRunner(deps: {
   alerts: Alerts;
   now?: Now;
   runTimeoutMs?: number;
+  /** Where errors are reported. Default: Sentry. */
+  report?: Report;
 }) {
   const { db } = deps;
   const now = deps.now ?? (() => new Date());
@@ -67,7 +70,7 @@ export function createRunner(deps: {
     return row?.id ?? null;
   }
 
-  async function sendAlerts(id: number): Promise<void> {
+  async function sendAlerts(id: number, cause?: unknown): Promise<void> {
     const recent = db
       .select()
       .from(runs)
@@ -77,7 +80,7 @@ export function createRunner(deps: {
       .all();
     const [current, previous] = recent;
     if (!current || current.id !== id) return;
-    const log = createEventLog(db, id, { now });
+    const log = createEventLog(db, id, { now, report: deps.report });
     const label = `${current.kind} ${current.scheduledFor}`;
     const send = async (title: string, message: string, priority: number) => {
       await deps.alerts.send(title, message, priority);
@@ -85,7 +88,7 @@ export function createRunner(deps: {
     };
 
     if (current.status === "failed") {
-      log.emit({ type: "run.failed", level: "error", message: current.error ?? "failed" });
+      log.emit({ type: "run.failed", level: "error", message: current.error ?? "failed", error: cause });
       if (previous?.status !== "failed") await send("Run failed", `${label}: ${current.error ?? "unknown error"}`, 8);
     } else if (previous?.status === "failed") {
       await send("Recovered", `${label} finished ${current.status} after a failed run`, 5);
@@ -103,7 +106,7 @@ export function createRunner(deps: {
     }
   }
 
-  async function record(id: number, result: { outcome: RunOutcome } | { error: string }): Promise<void> {
+  async function record(id: number, result: { outcome: RunOutcome } | { error: string; cause?: unknown }): Promise<void> {
     const finishedAt = now().toISOString();
     if ("outcome" in result) {
       db.update(runs)
@@ -113,19 +116,24 @@ export function createRunner(deps: {
     } else {
       db.update(runs).set({ status: "failed", error: result.error, finishedAt }).where(eq(runs.id, id)).run();
     }
-    await sendAlerts(id);
+    await sendAlerts(id, "cause" in result ? result.cause : undefined);
   }
 
   /** Starts the handler. The returned promise settles once the run row is final (outcome, error or timeout). */
   function execute(id: number, slot: Slot, session: CalendarDay | null): Promise<void> {
+    // The whole run, with the recording and alerts that follow it, so a failure is linked to what led up to it.
+    return inNewTrace(() => executeTraced(id, slot, session));
+  }
+
+  function executeTraced(id: number, slot: Slot, session: CalendarDay | null): Promise<void> {
     let handlerStopped = false;
-    const work = (async () => deps.handler({ id, slot, session }))().finally(() => {
+    const work = traceRun({ id, kind: slot.kind }, async () => deps.handler({ id, slot, session })).finally(() => {
       handlerStopped = true;
     });
 
     const recorded = new Promise<void>((resolve, reject) => {
       let settled = false;
-      const finish = (result: { outcome: RunOutcome } | { error: string }) => {
+      const finish = (result: { outcome: RunOutcome } | { error: string; cause?: unknown }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
@@ -134,7 +142,7 @@ export function createRunner(deps: {
       const timeout = setTimeout(() => finish({ error: "timeout" }), runTimeoutMs);
       work.then(
         (outcome) => finish({ outcome }),
-        (err) => finish({ error: errorMessage(err) })
+        (err) => finish({ error: errorMessage(err), cause: err })
       );
     });
 
@@ -157,7 +165,7 @@ export function createRunner(deps: {
     const message = `${where}: ${errorMessage(err)}`;
     if (message === lastPollError) return; // one row per distinct problem, not one every 30 seconds
     lastPollError = message;
-    createEventLog(db, null, { now }).emit({ type: "scheduler.error", level: "error", message });
+    createEventLog(db, null, { now, report: deps.report }).emit({ type: "scheduler.error", level: "error", message, error: err });
   }
 
   async function poll(): Promise<void> {
@@ -212,7 +220,10 @@ export function createRunner(deps: {
     start(): void {
       if (timer) return;
       this.recoverInterrupted();
-      const tick = () => void poll().catch((err) => report("poll", err));
+      const tick = () => {
+        heartbeat();
+        void poll().catch((err) => report("poll", err));
+      };
       timer = setInterval(tick, POLL_MS);
       tick();
     },

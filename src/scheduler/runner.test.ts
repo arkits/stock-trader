@@ -16,6 +16,7 @@ function setup(opts: { handler?: RunHandler; calendar?: typeof session[]; runTim
   const sent: string[] = [];
   const seen: Parameters<RunHandler>[0][] = [];
   const outcomes: Array<RunOutcome | Error> = [];
+  const reported: Array<[string, unknown]> = [];
   const handler: RunHandler =
     opts.handler ??
     (async (run) => {
@@ -35,12 +36,13 @@ function setup(opts: { handler?: RunHandler; calendar?: typeof session[]; runTim
     alerts: { send: async (title) => void sent.push(title) },
     now: () => clock.t,
     runTimeoutMs: opts.runTimeoutMs,
+    report: (e, error) => void reported.push([e.type, error]),
   });
   const at = (iso: string) => {
     clock.t = new Date(iso);
   };
   const rows = () => db.select().from(runs).orderBy(runs.id).all();
-  return { db, fake, runner, clock, at, sent, seen, outcomes, rows };
+  return { db, fake, runner, clock, at, sent, seen, outcomes, rows, reported };
 }
 
 /** Runs the tick at each given HH:MM (UTC) on the session day. */
@@ -240,4 +242,25 @@ test("status reports the last run and the next slot", async () => {
   const st = s.runner.status();
   expect(st.lastRun).toMatchObject({ kind: "tick", status: "ok" });
   expect(st.nextSlot).toMatchObject({ kind: "tick", scheduledFor: "2026-12-08T15:00:00.000Z" });
+});
+
+test("a failed run is reported with the error the handler threw", async () => {
+  const s = setup();
+  const boom = new TypeError("boom");
+  s.outcomes.push(boom);
+  await s.runner.poll();
+  expect(s.reported.length).toBe(1);
+  expect(s.reported[0]![0]).toBe("run.failed");
+  expect(s.reported[0]![1]).toBe(boom);
+});
+
+test("a calendar outage is reported once with its error, not on every poll", async () => {
+  const s = setup();
+  const down = new AlpacaError(503, "calendar down");
+  s.fake.trading.getCalendar = async () => { throw down; };
+  await s.runner.poll();
+  await s.runner.poll();
+  expect(s.reported.length).toBe(1);
+  expect(s.reported[0]![0]).toBe("scheduler.error");
+  expect(s.reported[0]![1]).toBe(down);
 });

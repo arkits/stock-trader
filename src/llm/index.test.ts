@@ -50,13 +50,13 @@ test("picks the model for the tier and logs the call", async () => {
 
 test("a failed call is logged with ok false and rethrown", async () => {
   const db = openDb(":memory:");
-  const claude = provider("claude-sdk", async () => { throw new LlmError("invalid_output", "bad json"); });
+  const claude = provider("claude-sdk", async () => { throw new LlmError("other", "bad gateway"); });
   const llm = createLlm({ config, db, providers: { "claude-sdk": claude.p } });
   const err = await llm.generate(req, 1).catch((e) => e);
-  expect(err.kind).toBe("invalid_output");
+  expect(err.kind).toBe("other");
   const rows = db.select().from(llmCalls).all();
   expect(rows.length).toBe(1);
-  expect(rows[0]).toMatchObject({ ok: false, error: "invalid_output: bad json", rawResponse: null });
+  expect(rows[0]).toMatchObject({ ok: false, error: "other: bad gateway", rawResponse: null });
 });
 
 test("auth or rate_limit on the primary retries once on the fallback", async () => {
@@ -75,13 +75,46 @@ test("auth or rate_limit on the primary retries once on the fallback", async () 
   }
 });
 
-test("invalid_output does not fall back", async () => {
+test("invalid_output is asked again once in a fresh call, and both calls are logged", async () => {
+  const db = openDb(":memory:");
+  let calls = 0;
+  const claude = provider("claude-sdk", async () => {
+    if (++calls === 1) throw new LlmError("invalid_output", "fields missing");
+    return { a: 3 };
+  });
+  const res = await createLlm({ config, db, providers: { "claude-sdk": claude.p } }).generate(req, 1);
+  expect(res.data).toEqual({ a: 3 });
+  const rows = db.select().from(llmCalls).orderBy(llmCalls.id).all();
+  expect(rows.map((r) => r.ok)).toEqual([false, true]);
+  expect(res.callId).toBe(rows[1]!.id);
+});
+
+test("invalid_output twice is rethrown: no third call and no fallback", async () => {
   const db = openDb(":memory:");
   const claude = provider("claude-sdk", async () => { throw new LlmError("invalid_output", "x"); });
   const or = provider("openrouter", async () => ({ a: 2 }));
   const llm = createLlm({ config, db, providers: { "claude-sdk": claude.p, openrouter: or.p } });
-  await expect(llm.generate(req, 1)).rejects.toBeInstanceOf(LlmError);
+  const err = await llm.generate(req, 1).catch((e) => e);
+  expect(err.kind).toBe("invalid_output");
+  expect(claude.models.length).toBe(2);
   expect(or.models).toEqual([]);
+});
+
+test("a rate limit on the second attempt still falls back", async () => {
+  const db = openDb(":memory:");
+  let calls = 0;
+  const claude = provider("claude-sdk", async () => { throw new LlmError(++calls === 1 ? "invalid_output" : "rate_limit", "x"); });
+  const or = provider("openrouter", async () => ({ a: 2 }));
+  const res = await createLlm({ config, db, providers: { "claude-sdk": claude.p, openrouter: or.p } }).generate(req, 1);
+  expect(res.provider).toBe("openrouter");
+  expect(claude.models.length).toBe(2);
+});
+
+test("a timeout is not asked again", async () => {
+  const db = openDb(":memory:");
+  const claude = provider("claude-sdk", async () => { throw new LlmError("timeout", "slow"); });
+  await expect(createLlm({ config, db, providers: { "claude-sdk": claude.p } }).generate(req, 1)).rejects.toBeInstanceOf(LlmError);
+  expect(claude.models.length).toBe(1);
 });
 
 test("a non-LlmError from a provider is wrapped as other", async () => {

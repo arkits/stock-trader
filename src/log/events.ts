@@ -1,6 +1,8 @@
 import { eq, max } from "drizzle-orm";
 import type { Db } from "../db";
 import { events } from "../db/schema";
+import { LLM_FAILURE_EVENTS } from "../decider/types";
+import { type ReportableEvent, logEvent, reportEvent } from "../monitoring";
 
 export type Now = () => Date;
 
@@ -11,21 +13,37 @@ export type EventInput = {
   thesisId?: number;
   message: string;
   data?: unknown;
+  /** The error behind the event. Not stored; it gives the Sentry report its stack. */
+  error?: unknown;
 };
+
+export type Report = (event: ReportableEvent, error?: unknown) => void;
 
 export interface EventLog {
   emit(e: EventInput): void;
 }
 
-/** Append-only audit log: one row per event plus the same event as a JSON line on stdout. */
+/**
+ * Append-only audit log: one row per event plus the same event as a JSON line on stdout.
+ * With Sentry on, every event is also a Sentry log. Errors open issues there, and so do failed model calls: once per
+ * type, because an outage fails every call in the run.
+ */
 export function createEventLog(
   db: Db,
   runId: number | null,
-  opts: { now?: Now; out?: (line: string) => void } = {}
+  opts: { now?: Now; out?: (line: string) => void; report?: Report } = {}
 ): EventLog {
   const now = opts.now ?? (() => new Date());
   // Tests exercise the log through the database; the stdout copy is for `dokku logs`.
   const out = opts.out ?? (process.env.NODE_ENV === "test" ? () => {} : (line: string) => console.log(line));
+  const report = opts.report ?? reportEvent;
+  const reportedFailures = new Set<string>();
+  const shouldReport = (type: string, level: string): boolean => {
+    if (level === "error") return true;
+    if (!(LLM_FAILURE_EVENTS as readonly string[]).includes(type) || reportedFailures.has(type)) return false;
+    reportedFailures.add(type);
+    return true;
+  };
   // A run can have more than one log (the runner writes its own after the handler's); its sequence carries on.
   let seq =
     runId === null ? 0 : (db.select({ last: max(events.seq) }).from(events).where(eq(events.runId, runId)).get()?.last ?? -1) + 1;
@@ -44,6 +62,13 @@ export function createEventLog(
       };
       db.insert(events).values(row).run();
       out(JSON.stringify(row));
+      try {
+        logEvent(row);
+        if (shouldReport(row.type, row.level)) report(row, e.error);
+      } catch (err) {
+        // Reporting a problem must never become one: the event is already stored.
+        console.error(`[monitoring] could not report ${row.type}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     },
   };
 }

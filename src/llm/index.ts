@@ -2,6 +2,7 @@ import type { Config, ProviderName } from "../config";
 import type { Db } from "../db";
 import { llmCalls } from "../db/schema";
 import type { Now } from "../log/events";
+import { traceModelCall } from "../monitoring";
 import { createClaudeSdkProvider } from "./claude-sdk";
 import { createOpenRouterProvider } from "./openrouter";
 import { LlmError, type Llm, type LlmProvider, type LlmRequest, type LlmResult } from "./types";
@@ -18,7 +19,10 @@ function buildProvider(name: ProviderName, config: Config): LlmProvider {
   return createClaudeSdkProvider();
 }
 
-/** The only path to a model: picks the tier's model, enforces a timeout, stores every call, and falls back once. */
+/**
+ * The only path to a model: picks the tier's model, enforces a timeout, stores every call, asks again once when an
+ * answer does not fit the schema, and falls back once.
+ */
 export function createLlm(deps: {
   config: Config;
   db: Db;
@@ -60,7 +64,10 @@ export function createLlm(deps: {
       const timeout = new Promise<never>((_, reject) =>
         controller.signal.addEventListener("abort", () => reject(new LlmError("timeout", `No answer in ${timeoutMs} ms`)), { once: true })
       );
-      const res = await Promise.race([providerFor(name).generate(req, model, controller.signal), timeout]);
+      const res = await traceModelCall(
+        { provider: name, model, purpose: req.purpose, tier: req.tier, symbol: req.symbol ?? null },
+        () => Promise.race([providerFor(name).generate(req, model, controller.signal), timeout])
+      );
       const latencyMs = Date.now() - started;
       const row = db
         .insert(llmCalls)
@@ -93,14 +100,27 @@ export function createLlm(deps: {
     }
   }
 
+  /**
+   * Haiku sometimes ends a text field with a markup tag, so the fields after it land inside that text and go missing.
+   * Retries within the session see the bad answer and repeat it, however many turns they get. A new call does not.
+   */
+  async function callWithFreshRetry<T>(name: ProviderName, req: LlmRequest<T>, runId: number | null): Promise<LlmResult<T>> {
+    try {
+      return await callOnce(name, req, runId);
+    } catch (err) {
+      if (err instanceof LlmError && err.kind === "invalid_output") return callOnce(name, req, runId);
+      throw err;
+    }
+  }
+
   return {
     async generate(req, runId) {
       try {
-        return await callOnce(config.llm.provider, req, runId);
+        return await callWithFreshRetry(config.llm.provider, req, runId);
       } catch (err) {
         const fallback = config.llm.fallbackProvider;
         if (fallback && err instanceof LlmError && (err.kind === "auth" || err.kind === "rate_limit")) {
-          return callOnce(fallback, req, runId);
+          return callWithFreshRetry(fallback, req, runId);
         }
         throw err;
       }

@@ -71,7 +71,7 @@ bun run start           # http://localhost:4108
 
 To use OpenRouter instead, set `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_CHEAP` and `OPENROUTER_MODEL_STRONG`. `LLM_FALLBACK_PROVIDER` names a second provider to try when a call to the first fails.
 
-Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, `TICK_OFFSET_MINUTES` (default 6). Risk limits are not set here; see the risk section above.
+Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `SENTRY_DSN` for error reports, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, `TICK_OFFSET_MINUTES` (default 6). Risk limits are not set here; see the risk section above.
 
 ## Development
 
@@ -103,6 +103,8 @@ The **kill switch** stops all orders, including stops, while runs keep going and
 ## Logging
 
 Every action is an **event** row (`events` table) and a JSON line on stdout. Every model call is stored in full (`llm_calls`): both prompts, the raw answer, tokens, cost and latency. Events, model calls, news, thesis versions, reviews, lessons and equity snapshots are append-only. The database is one SQLite file, `DATA_DIR/trader.db`.
+
+With `SENTRY_DSN` set, problems also go to Sentry (`src/monitoring.ts`): crashes, failed starts, every event at level `error` (failed runs, refused orders, scheduler errors), internal API errors, and model calls that failed after their retry (once per type per run). Every event is also sent as a Sentry log, every run is a trace with its model calls (model, tokens and duration, not the prompts), and in production the scheduler checks in every 15 minutes so Sentry can alert when the bot goes silent. Request headers, outgoing URLs and console output are left out on purpose, because they can carry the dashboard password and the Gotify token. The release is the deployed commit (`GIT_REV`, set by Dokku).
 
 ## Deploying to Dokku
 
