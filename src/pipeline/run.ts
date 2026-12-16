@@ -18,6 +18,7 @@ import { writePostmortems } from "../thesis/postmortem";
 import { getThesis, lastReviews, listOpenTheses, reviseThesis } from "../thesis/store";
 import { trailingStop } from "../thesis/trailing";
 import { discover } from "./discovery";
+import { type LivePrice, livePrice } from "./live-price";
 import { ingestNews } from "./news";
 import { dailySummary } from "./postclose";
 import { reconcile } from "./reconcile";
@@ -42,6 +43,9 @@ export type AppDeps = {
 };
 
 const DAY_MS = 86_400_000;
+/** How often, and how many times, an old price is read again before the buy is given up for this run. */
+const PRICE_RETRY_MS = 5_000;
+const PRICE_RETRIES = 2;
 const fmtPct = (v: number | null): string => (v === null ? "n/a" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`);
 /**
  * How far back the post-close run looks for closed theses with no lesson. Wider than one session on purpose: a thesis can
@@ -177,9 +181,18 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       snapshots[symbol]?.price.last ?? candidates.find((c) => c.symbol === symbol)?.snapshot.price.last ?? null;
     // Read per order, not once for the run: each earlier order can take many seconds to fill. There is no fallback to an
     // older price, and a failed read blocks only this buy.
-    const currentPriceOf = async (symbol: string): Promise<number | null> => {
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const currentPriceOf = async (symbol: string): Promise<LivePrice | null> => {
       try {
-        return (await deps.marketData.getLatestTrades([symbol]))[symbol] ?? null;
+        // No order can go out when the gate is closed, so there is nothing to wait for.
+        const retries = tradeGate(deps, slot.canTrade, clock.isOpen).allowed ? PRICE_RETRIES : 0;
+        for (let attempt = 0; ; attempt++) {
+          const evidence = await deps.marketData.getPriceEvidence(symbol);
+          if (!evidence.trade && !evidence.quote) return null;
+          const live = livePrice(evidence, deps.now(), risk.maxPriceAgeSeconds);
+          if (live.price !== null || attempt >= retries) return live;
+          await sleep(PRICE_RETRY_MS);
+        }
       } catch (err) {
         log.emit({ type: "price.unavailable", level: "warn", symbol, message: err instanceof Error ? err.message : String(err) });
         return null;
@@ -221,8 +234,9 @@ export function createRunHandler(deps: AppDeps): RunHandler {
         return;
       }
       const isBuy = intent.action === "enter" || intent.action === "add";
+      const live = isBuy ? await currentPriceOf(intent.symbol) : null;
       const decision = evaluate({
-        intent, thesis, price: isBuy ? await currentPriceOf(intent.symbol) : null, decisionPrice: decisionPriceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
+        intent, thesis, price: live?.price ?? null, stalePrice: live?.stale ?? null, decisionPrice: decisionPriceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
         entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk, regime: market.regime,
         sector: sectorFor(intent.symbol),
       });

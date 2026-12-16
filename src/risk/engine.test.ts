@@ -62,6 +62,11 @@ test("a buy with no known decision price is blocked; a sell never is", () => {
   expect(rule({ ...held, intent: intent("trim", 0.5), price: null, decisionPrice: null })).toBe("ok:10");
 });
 
+test("a buy on an old price is blocked; a sell is not", () => {
+  expect(evaluate({ ...base, price: null, stalePrice: "too old" })).toEqual({ ok: false, rule: "price_stale", detail: "too old" });
+  expect(rule({ ...base, thesis: active(), positions: [position("XYZ", 20)], intent: intent("exit"), price: null, stalePrice: "too old" })).toBe("ok:20");
+});
+
 test("limit never exceeds entryMaxPrice", () => {
   expect(evaluate({ ...base, thesis: thesis({ entryMaxPrice: 100.1 }) })).toMatchObject({ ok: true, limitPrice: 100.1 });
 });

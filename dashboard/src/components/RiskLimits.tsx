@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/trpc";
 
-type Unit = "pct" | "count" | "ratio" | "minutes" | "days" | "multiple";
+type Unit = "pct" | "count" | "ratio" | "seconds" | "minutes" | "days" | "multiple";
 
 /** Display order and wording. `pct` fields are stored as fractions and edited as percents. */
 const FIELDS = [
@@ -24,6 +24,7 @@ const FIELDS = [
   { key: "watchTtlTradingDays", label: "Watch expires after", unit: "days", note: "if never entered" },
   { key: "entryLimitBufferPct", label: "Limit above last price", unit: "pct", note: "for entry orders" },
   { key: "maxEntryDropPct", label: "Block a buy if price fell", unit: "pct", note: "since the model decided" },
+  { key: "maxPriceAgeSeconds", label: "Block a buy if price is older than", unit: "seconds", note: "thinly traded stocks" },
   { key: "minRewardRisk", label: "Lowest reward to risk", unit: "multiple", note: "target vs stop distance, for entries" },
   { key: "trailAtrMultiple", label: "Trailing stop", unit: "multiple", note: "ATRs under the highest close since entry" },
   { key: "breakevenAtR", label: "Stop to breakeven at", unit: "multiple", note: "times the initial risk in profit" },
@@ -42,6 +43,7 @@ const fromInput = (unit: Unit, s: string) => (unit === "pct" ? +(Number(s) / 100
 function show(unit: Unit, v: number) {
   switch (unit) {
     case "pct": return `${toInput(unit, v)}%`;
+    case "seconds": return `${v} s`;
     case "minutes": return `${v} min`;
     case "days": return `${v} trading day${v === 1 ? "" : "s"}`;
     case "multiple": return `${v}×`;

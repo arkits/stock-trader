@@ -268,6 +268,31 @@ test("a buy is blocked when its current price cannot be read", async () => {
   expect(rules()).toEqual([["XYZ", "no_price"]]);
 });
 
+test("an old price blocks only that buy, after waiting for a newer one", async () => {
+  const { s, bought, rules } = twoBuys((s) => { s.fake.state.tradeTimes.XYZ = "2026-12-08T14:57:00.000Z"; });
+  const waits: number[] = [];
+  s.app.deps.sleep = async (ms) => void waits.push(ms);
+  await s.tick();
+  expect(bought()).toEqual(["ABC"]);
+  expect(rules()).toEqual([["XYZ", "price_stale"]]);
+  expect(waits).toEqual([5000, 5000]);
+});
+
+test("a new trade that prints during the wait is used", async () => {
+  const { s, bought, rules } = twoBuys((s) => { s.fake.state.tradeTimes.XYZ = "2026-12-08T14:57:00.000Z"; });
+  s.app.deps.sleep = async () => { delete s.fake.state.tradeTimes.XYZ; s.fake.state.trades.XYZ = 99; };
+  await s.tick();
+  expect(bought()).toEqual(["ABC"]);
+  expect(rules()).toEqual([["XYZ", "price_dropped"]]);
+});
+
+test("a fall that shows only in the bid and ask blocks the buy", async () => {
+  const { s, bought, rules } = twoBuys((s) => { s.fake.state.quotes.XYZ = { bid: 99.4, ask: 99.5 }; });
+  await s.tick();
+  expect(bought()).toEqual(["ABC"]);
+  expect(rules()).toEqual([["XYZ", "price_dropped"]]);
+});
+
 test("entries approved earlier in the run count toward the position limit", async () => {
   const intents: Intent[] = [];
   const s = setup({ deciderFor: () => ({ decide: async () => intents }) });

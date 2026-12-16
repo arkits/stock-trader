@@ -51,6 +51,9 @@ export type Bar = { t: string; o: number; h: number; l: number; c: number; v: nu
 
 export type Quote = { bid: number; ask: number };
 
+/** The newest trade and quote of one symbol with the exchange's timestamps, so the reader can tell how old they are. */
+export type PriceEvidence = { trade: { price: number; at: string } | null; quote: (Quote & { at: string }) | null };
+
 export type NewsItem = {
   id: number;
   createdAt: string;
@@ -91,6 +94,8 @@ export interface MarketDataClient {
   getIntradayBars(symbols: string[], count: number): Promise<Record<string, Bar[]>>;
   getLatestTrades(symbols: string[]): Promise<Record<string, number>>;
   getLatestQuotes(symbols: string[]): Promise<Record<string, Quote>>;
+  /** Trade and quote together, each with its time. For the check right before a buy. */
+  getPriceEvidence(symbol: string): Promise<PriceEvidence>;
   /** Today's top percentage gainers and most-traded symbols, deduplicated, gainers first. Unfiltered: includes warrants and pennies. */
   getMarketMovers(top: number): Promise<string[]>;
 }

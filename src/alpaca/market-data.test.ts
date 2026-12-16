@@ -53,6 +53,16 @@ test("latest trades and quotes use feed=iex and map prices", async () => {
   expect(calls.every((u) => u.searchParams.get("feed") === "iex")).toBe(true);
 });
 
+test("price evidence carries the trade and quote with their times; a missing one is null", async () => {
+  const { calls, fetchFn } = stub((url) =>
+    url.pathname.endsWith("/trades/latest") ? { trades: { SPY: { p: 600.5, t: "T1" } } } : { quotes: { SPY: { bp: 600.4, ap: 600.6, t: "T2" } } }
+  );
+  const md = createMarketDataClient(cfg, fetchFn, now);
+  expect(await md.getPriceEvidence("SPY")).toEqual({ trade: { price: 600.5, at: "T1" }, quote: { bid: 600.4, ask: 600.6, at: "T2" } });
+  expect(calls.every((u) => u.searchParams.get("feed") === "iex")).toBe(true);
+  expect(await md.getPriceEvidence("ABC")).toEqual({ trade: null, quote: null });
+});
+
 test("follows next_page_token and merges pages", async () => {
   const { calls, fetchFn } = stub((url) =>
     url.searchParams.get("page_token")

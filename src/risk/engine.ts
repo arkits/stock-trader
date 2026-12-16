@@ -8,6 +8,7 @@ import type { Thesis } from "../thesis/types";
 export type RuleName =
   | "thesis_state"
   | "no_price"
+  | "price_stale"
   | "price_dropped"
   | "no_position"
   | "daily_loss_limit"
@@ -30,6 +31,8 @@ export type RiskInput = {
   thesis: Thesis;
   /** Latest price of the symbol, read right before the order. Only buys need it. */
   price: number | null;
+  /** Set when a price exists but is too old to trust: why. */
+  stalePrice?: string | null;
   /** The price the model was shown when it decided. Only buys need it. */
   decisionPrice: number | null;
   account: Account;
@@ -83,6 +86,7 @@ export function evaluate(input: RiskInput): RiskDecision {
   }
 
   const isEnter = intent.action === "enter";
+  if (input.stalePrice) return reject("price_stale", input.stalePrice);
   const price = input.price;
   if (price === null || !(price > 0)) return reject("no_price", `no current price for ${intent.symbol}`);
   // Deciding takes the model up to a minute or more. A stock that fell meanwhile is not the setup it approved.

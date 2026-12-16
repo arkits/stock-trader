@@ -15,6 +15,8 @@ export type FakeState = {
   intradayBars: Record<string, Bar[]>;
   trades: Record<string, number>;
   quotes: Record<string, Quote>;
+  /** When the last trade printed, per symbol. Defaults to the clock's now. */
+  tradeTimes: Record<string, string>;
   news: NewsItem[];
   /** How buys and market sells fill. Stop and limit-sell orders always rest. */
   /** What getMarketMovers returns. */
@@ -57,6 +59,7 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
     intradayBars: {},
     trades: {},
     quotes: {},
+    tradeTimes: {},
     news: [],
     movers: [],
     fillMode: "full",
@@ -222,6 +225,14 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
     },
     async getLatestQuotes(symbols) {
       return pick(state.quotes, symbols);
+    },
+    async getPriceEvidence(symbol) {
+      const price = state.trades[symbol];
+      const quote = state.quotes[symbol];
+      return {
+        trade: price === undefined ? null : { price, at: state.tradeTimes[symbol] ?? state.clock.now },
+        quote: quote ? { ...quote, at: state.clock.now } : null,
+      };
     },
     async getMarketMovers(top) {
       return state.movers.slice(0, top);

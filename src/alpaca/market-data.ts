@@ -64,6 +64,17 @@ export function createMarketDataClient(
       return out;
     },
 
+    async getPriceEvidence(symbol) {
+      const query = { symbols: symbol, feed: "iex" };
+      const [trades, quotes] = await Promise.all([
+        http<{ trades: Record<string, { p: number; t: string }> | null }>(DATA_URL, "/v2/stocks/trades/latest", { query }),
+        http<{ quotes: Record<string, { bp: number; ap: number; t: string }> | null }>(DATA_URL, "/v2/stocks/quotes/latest", { query }),
+      ]);
+      const t = trades.trades?.[symbol];
+      const q = quotes.quotes?.[symbol];
+      return { trade: t ? { price: t.p, at: t.t } : null, quote: q ? { bid: q.bp, ask: q.ap, at: q.t } : null };
+    },
+
     async getMarketMovers(top) {
       const [movers, actives] = await Promise.all([
         http<{ gainers: Array<{ symbol: string }> | null }>(DATA_URL, "/v1beta1/screener/stocks/movers", { query: { top } }),
