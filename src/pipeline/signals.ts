@@ -34,6 +34,8 @@ export type SignalSnapshot = {
   asOf: string;
   price: {
     last: number | null;
+    /** The last completed session's close, in dollars: what a "daily close below X" exit condition is checked against. */
+    prevClose: number | null;
     dayPct: number | null;
     /** The last completed session's close against the one before it. Before the open this is "yesterday's move". */
     prevDayPct: number | null;
@@ -149,6 +151,7 @@ export function computeSnapshot(input: {
     asOf: now.toISOString(),
     price: {
       last,
+      prevClose,
       dayPct,
       prevDayPct: pct(closes.at(-2) ?? null, prevClose),
       gapPct: today ? pct(prevClose, today.o) : null,

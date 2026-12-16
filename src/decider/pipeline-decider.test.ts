@@ -324,3 +324,36 @@ test("reviews run with bounded concurrency", async () => {
   expect(llm.calls.length).toBe(7);
   expect(peak).toBe(3);
 });
+
+test("a held position keeps the exit conditions it was bought with; the rest of the revision applies", async () => {
+  const s = setup();
+  const thesis = s.hold("XYZ");
+  s.reviews.XYZ = { ...keep, verdict: "revise", revision: { ...noRevision, confidence: 0.6, invalidation: ["Below 95 and trailing SPY by 1.5%"] } };
+  await s.decide();
+  const after = getThesis(s.db, thesis.id)!;
+  expect(after.current.invalidation).toEqual(TEST_FIELDS.invalidation);
+  expect(after.current.confidence).toBe(0.6);
+  expect(s.types()).toContain("thesis.revision_ignored");
+});
+
+test("a watched thesis may still change its exit conditions before it is bought", async () => {
+  const s = setup();
+  const thesis = s.watch("XYZ");
+  s.reviews.XYZ = { ...keep, verdict: "revise", revision: { ...noRevision, invalidation: ["A daily close below 95"] } };
+  await s.decide();
+  expect(getThesis(s.db, thesis.id)!.current.invalidation).toEqual(["A daily close below 95"]);
+});
+
+test("the prompts make each exit condition sufficient alone and judge it on closes", async () => {
+  const s = setup();
+  s.hold("XYZ");
+  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false };
+  await s.decide([s.candidate("NEW")]);
+  const review = s.llm.calls.find((c) => c.purpose === "thesis.review")!;
+  const draft = s.llm.calls.find((c) => c.purpose === "thesis.draft")!;
+  expect(draft.system).toMatch(/sufficient on its own/);
+  expect(draft.system).toMatch(/daily close/);
+  expect(review.system).toMatch(/Any one of them is enough/);
+  expect(review.system).toMatch(/price\.prevClose/);
+  expect(JSON.parse(review.user).snapshot.price).toHaveProperty("prevClose");
+});

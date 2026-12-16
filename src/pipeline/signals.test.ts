@@ -96,7 +96,7 @@ test("relToSpyDayPct is dayPct minus market.spyDayPct", () => {
 
 test("a symbol with no bars yields all-null numeric fields and no throw", () => {
   const snap = computeSnapshot({ ...base, daily: [], last: null });
-  expect(snap.price).toEqual({ last: null, dayPct: null, prevDayPct: null, gapPct: null, sinceReviewPct: null, sinceCatalystPct: null, highSinceEntry: null });
+  expect(snap.price).toEqual({ last: null, prevClose: null, dayPct: null, prevDayPct: null, gapPct: null, sinceReviewPct: null, sinceCatalystPct: null, highSinceEntry: null });
   expect(snap.volume).toEqual({ today: null, avg20d: null, relative: null, avgDollarVolume20d: null });
   expect(snap.trend).toEqual({
     vsSma20Pct: null, vsSma50Pct: null, vsSma200Pct: null, ret5dPct: null, ret20dPct: null, rsi14: null, atrPct: null, vs52wHighPct: null,
@@ -154,6 +154,13 @@ test("buildSnapshots keeps only the last eight regular-hours 15-minute bars", as
   });
   const { snapshots } = await buildSnapshots({ marketData: fake.marketData, now: () => midSession }, ["XYZ"], {}, session);
   expect(snapshots.XYZ!.intraday.map((b) => b.c)).toEqual([11, 12, 13, 14, 15, 16, 17, 18]);
+});
+
+test("prevClose is the last completed session's close, not today's unfinished bar", () => {
+  const daily = history(30);
+  daily[29] = { ...daily[29]!, c: 94 };
+  expect(computeSnapshot({ ...base, daily }).price.prevClose).toBe(94);
+  expect(computeSnapshot({ ...base, daily: [...daily, todayBar()] }).price.prevClose).toBe(94);
 });
 
 test("prevDayPct is the last completed session's close against the one before", () => {

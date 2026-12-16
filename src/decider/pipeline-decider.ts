@@ -26,7 +26,9 @@ export function cappedEntryMax(f: Pick<ThesisFields, "entryMaxPrice" | "targetPr
 
 /**
  * The revision fields worth applying. Nulls mean "unchanged". Values that cannot be right are left out and named:
- * a price that is not positive, or a stop on a held position at or above the current price (it would sell at once).
+ * a price that is not positive, a stop on a held position at or above the current price (it would sell at once), or new
+ * exit conditions on a held position. Those are fixed at the entry, like the stop's floor, so a losing trade cannot be
+ * given easier terms to stay open.
  */
 function usableRevision(revision: Review["revision"], thesis: Thesis, last: number | null) {
   const patch: Partial<ThesisFields> = {};
@@ -35,7 +37,10 @@ function usableRevision(revision: Review["revision"], thesis: Thesis, last: numb
   if (revision.rationale !== null) patch.rationale = revision.rationale;
   if (revision.horizon !== null) patch.horizon = revision.horizon;
   if (revision.reviewBy !== null) patch.reviewBy = revision.reviewBy;
-  if (revision.invalidation !== null) patch.invalidation = revision.invalidation;
+  if (revision.invalidation !== null) {
+    if (thesis.status === "active") ignored.push("invalidation is fixed once the position is held");
+    else patch.invalidation = revision.invalidation;
+  }
   if (revision.confidence !== null) patch.confidence = clamp01(revision.confidence);
   for (const key of ["entryMaxPrice", "targetPrice", "stopPrice"] as const) {
     const value = revision[key];
