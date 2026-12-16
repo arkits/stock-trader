@@ -20,7 +20,7 @@ const position = (symbol: string, qty: number, price = 100): Position => ({
   symbol, qty, avgEntryPrice: price, marketValue: qty * price, currentPrice: price, unrealizedPlPct: 0,
 });
 const base: RiskInput = {
-  intent: intent("enter"), thesis: thesis(), price: 100,
+  intent: intent("enter"), thesis: thesis(), price: 100, decisionPrice: 100,
   account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions: [], committedCash: 0,
   entriesToday: 0, stoppedOutRecently: false, minutesToClose: 120, settings: RISK_DEFAULTS,
 };
@@ -38,11 +38,28 @@ test("risk-limited: stop 90 → floor(500 / 10) = 50; stop 99 → cap by positio
   expect(rule({ ...base, thesis: thesis({ stopPrice: 90, targetPrice: 120 }) })).toBe("ok:50");
   expect(rule({ ...base, thesis: thesis({ stopPrice: 99 }) })).toBe("ok:50");
   expect(rule({ ...base, thesis: thesis({ stopPrice: 92 }) })).toBe("ok:50");
-  expect(rule({ ...base, thesis: thesis({ stopPrice: 85 }), price: 94 })).toBe("ok:53");
+  expect(rule({ ...base, thesis: thesis({ stopPrice: 85 }), price: 94, decisionPrice: 94 })).toBe("ok:53");
   expect(evaluate({ ...base, price: 400, thesis: thesis({ stopPrice: 380, entryMaxPrice: 404, targetPrice: 450 }) })).toEqual({
     ok: true, side: "buy", qty: 12, limitPrice: 400.8,
   });
-  expect(rule({ ...base, price: 20, thesis: thesis({ stopPrice: 18, entryMaxPrice: 21 }) })).toBe("ok:250");
+  expect(rule({ ...base, price: 20, decisionPrice: 20, thesis: thesis({ stopPrice: 18, entryMaxPrice: 21 }) })).toBe("ok:250");
+});
+
+test("a buy is blocked when the price fell after the decision; a rise or a tick of noise is fine", () => {
+  for (const action of ["enter", "add"] as const) {
+    const input = { ...base, intent: intent(action), thesis: action === "enter" ? thesis() : active({}, { qty: 0 }) };
+    expect(evaluate({ ...input, price: 99.89 })).toMatchObject({ ok: false, rule: "price_dropped" });
+    expect(evaluate({ ...input, price: 99.9 })).toMatchObject({ ok: true });
+    expect(evaluate({ ...input, price: 100.5 })).toMatchObject({ ok: true });
+  }
+  expect(evaluate({ ...base, price: 99.5, settings: { ...RISK_DEFAULTS, maxEntryDropPct: 0.01 } })).toMatchObject({ ok: true });
+});
+
+test("a buy with no known decision price is blocked; a sell never is", () => {
+  expect(rule({ ...base, decisionPrice: null })).toBe("no_price");
+  const held = { ...base, thesis: active(), positions: [position("XYZ", 20)], price: 90 };
+  expect(rule({ ...held, intent: intent("exit") })).toBe("ok:20");
+  expect(rule({ ...held, intent: intent("trim", 0.5), price: null, decisionPrice: null })).toBe("ok:10");
 });
 
 test("limit never exceeds entryMaxPrice", () => {
@@ -216,6 +233,6 @@ test("every rejection explains itself", () => {
 test("the entry limit never rounds above the thesis maximum, and sub-dollar limits keep four decimals", () => {
   const d = evaluate({ ...base, price: 100.9, thesis: thesis({ entryMaxPrice: 101.005 }) });
   expect(d).toMatchObject({ ok: true, limitPrice: 101 });
-  const penny = evaluate({ ...base, price: 0.5123, thesis: thesis({ entryMaxPrice: 0.52, stopPrice: 0.47, targetPrice: 0.6 }) });
+  const penny = evaluate({ ...base, price: 0.5123, decisionPrice: 0.5123, thesis: thesis({ entryMaxPrice: 0.52, stopPrice: 0.47, targetPrice: 0.6 }) });
   expect(penny).toMatchObject({ ok: true, limitPrice: 0.5133 });
 });

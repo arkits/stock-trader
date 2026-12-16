@@ -49,17 +49,32 @@ test("enter, partial fill of 20 of 50: thesis qty 20, stop qty 20", async () => 
   expect(s.types()).not.toContain("stop.rejected");
 });
 
-test("enter, no fill within 10s: thesis stays watching, order left open, no stop", async () => {
+test("enter, no fill within 10s: the order is cancelled, so it cannot fill later on a falling price", async () => {
   const s = execSetup();
   s.fake.state.fillMode = "none";
   const thesis = s.watch();
   expect(await s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).toEqual({ submitted: true, filledQty: 0 });
   expect(s.sleeps()).toBe(10);
   expect(s.thesis(thesis.id).status).toBe("watching");
-  expect(s.rows()).toMatchObject([{ role: "entry", status: "accepted", filledQty: 0 }]);
-  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("accepted");
+  expect(s.rows()).toMatchObject([{ role: "entry", status: "canceled", filledQty: 0 }]);
+  expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("canceled");
   expect(s.openStops()).toEqual([]);
   expect(s.types()).toEqual(["order.submitted", "order.unfilled"]);
+});
+
+test("an entry that fills while it is being cancelled becomes a position with its stop", async () => {
+  const s = execSetup();
+  s.fake.state.fillMode = "none";
+  const thesis = s.watch();
+  const cancel = s.deps.trading.cancelOrder;
+  s.deps.trading.cancelOrder = async (id) => {
+    Object.assign(s.brokerOrder(`r5-t${thesis.id}-entry`), { status: "filled", filledQty: 50, filledAvgPrice: 100.1, filledAt: "2026-12-08T15:00:11.000Z" });
+    s.fake.state.positions = [{ symbol: "XYZ", qty: 50, avgEntryPrice: 100.1, marketValue: 5005, currentPrice: 100.1, unrealizedPlPct: 0 }];
+    return cancel(id);
+  };
+  expect(await s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).toEqual({ submitted: true, filledQty: 50 });
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "active", qty: 50 });
+  expect(s.openStops().map((o) => o.qty)).toEqual([50]);
 });
 
 test("exit: stop cancelled first, market sell, thesis closed with intent.closeReason and exit price", async () => {

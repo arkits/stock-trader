@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { TradeGate } from "../execution/executor";
 import { OPEN, execSetup } from "../execution/testing";
+import { orders } from "../db/schema";
 import { getOpenThesisBySymbol, listTheses, reviseThesis } from "../thesis/store";
 import { reconcile } from "./reconcile";
 
@@ -32,11 +33,19 @@ test("a vanished position with no stop fill closes the thesis as manual", async 
   expect(s.types()).toContain("thesis.closed");
 });
 
+/** Puts an entry the executor cancelled back to open, as if the process had stopped while waiting for the fill. */
+function leaveOpen(s: ReturnType<typeof execSetup>, thesisId: number) {
+  s.brokerOrder(`r5-t${thesisId}-entry`).status = "accepted";
+  s.db.update(orders).set({ status: "accepted" }).run();
+  s.cancelled.length = 0;
+}
+
 test("an unfilled entry from an earlier run is cancelled and the thesis stays watching", async () => {
   const s = execSetup();
   s.fake.state.fillMode = "none";
   const thesis = s.watch();
   await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  leaveOpen(s, thesis.id); // the run died before it could cancel
   await reconcile(s.deps, 5, OPEN); // same run: the order is this run's own and is left alone
   expect(s.cancelled).toEqual([]);
   await reconcile(s.deps, 6, OPEN);
@@ -65,6 +74,7 @@ test("an entry that filled after its run ended makes the thesis active", async (
   s.fake.state.fillMode = "none";
   const thesis = s.watch();
   await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  leaveOpen(s, thesis.id); // the run died before it could cancel
   Object.assign(s.brokerOrder(`r5-t${thesis.id}-entry`), { status: "filled", filledQty: 50, filledAvgPrice: 100.1, filledAt: "2026-12-08T15:03:00.000Z" });
   s.fake.state.positions = [{ symbol: "XYZ", qty: 50, avgEntryPrice: 100.1, marketValue: 5005, currentPrice: 100.1, unrealizedPlPct: 0 }];
   s.clock.t = new Date(later);
@@ -209,6 +219,7 @@ test("in a dry run reconcile only reads the broker: a stale entry is left open a
   s.fake.state.fillMode = "none";
   const thesis = s.watch();
   await s.run(5, thesis, s.intent(thesis, "enter"), buy(50));
+  leaveOpen(s, thesis.id);
   await reconcile(s.deps, 6, { allowed: false, reason: "dry_run" });
   expect(s.cancelled).toEqual([]);
   expect(s.brokerOrder(`r5-t${thesis.id}-entry`).status).toBe("accepted");

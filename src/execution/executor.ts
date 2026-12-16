@@ -273,16 +273,16 @@ export async function executeDecision(
     let final = placed.isNew ? await pollUntil(deps, placed.broker, FILL_POLLS, (o) => isDone(o.status)) : placed.broker;
     await syncOrder(deps, placed.row, final);
     // Once shares are held they need their stop, and the broker refuses a stop while a buy for the same stock is open.
-    // So the unfilled rest of a partial entry, and of any add, is cancelled now. An entry with no fill at all may rest.
-    const holdsShares = role === "add" || Math.floor(final.filledQty) > 0;
-    if (holdsShares && !isDone(final.status)) final = await cancelAndSync(deps, final);
+    // And a buy left resting under a price that ran away fills only once the price falls back, minutes after the decision.
+    // So whatever has not filled by now is cancelled.
+    if (!isDone(final.status)) final = await cancelAndSync(deps, final);
     const applied = deps.db.select({ filledQty: orders.filledQty }).from(orders).where(eq(orders.id, placed.row.id)).get()?.filledQty ?? 0;
     const filledQty = applied - placed.row.filledQty;
-    if (holdsShares) await ensureStops(deps, runId, gate);
+    if (role === "add" || applied > 0) await ensureStops(deps, runId, gate);
     if (filledQty === 0 && placed.isNew) {
       log.emit({
         type: "order.unfilled", symbol, thesisId: thesis.id, data: { status: final.status },
-        message: role === "add" ? "add order not filled; cancelled" : "entry order not filled yet; it is cancelled next run if still open",
+        message: `${role} order not filled; cancelled`,
       });
     }
     return { submitted: placed.isNew, filledQty };

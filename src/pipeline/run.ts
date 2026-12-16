@@ -172,9 +172,19 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     }
 
     // 7. Risk and execution: sells first, so exits never wait behind entries and their cash is visible to the buys.
-    const priced = intents.length ? await deps.marketData.getLatestTrades([...new Set(intents.map((i) => i.symbol))]) : {};
-    const priceOf = (symbol: string): number | null =>
-      priced[symbol] ?? snapshots[symbol]?.price.last ?? candidates.find((c) => c.symbol === symbol)?.snapshot.price.last ?? null;
+    // What the model was shown, against which the price right before each buy is compared.
+    const decisionPriceOf = (symbol: string): number | null =>
+      snapshots[symbol]?.price.last ?? candidates.find((c) => c.symbol === symbol)?.snapshot.price.last ?? null;
+    // Read per order, not once for the run: each earlier order can take many seconds to fill. There is no fallback to an
+    // older price, and a failed read blocks only this buy.
+    const currentPriceOf = async (symbol: string): Promise<number | null> => {
+      try {
+        return (await deps.marketData.getLatestTrades([symbol]))[symbol] ?? null;
+      } catch (err) {
+        log.emit({ type: "price.unavailable", level: "warn", symbol, message: err instanceof Error ? err.message : String(err) });
+        return null;
+      }
+    };
     const minutesToClose = session ? (new Date(session.close).getTime() - now.getTime()) / 60_000 : null;
     const sessionOpen = session?.open ?? now.toISOString();
     let entriesToday = db
@@ -210,8 +220,9 @@ export function createRunHandler(deps: AppDeps): RunHandler {
         log.emit({ type: "intent.dropped", level: "warn", symbol: intent.symbol, thesisId: intent.thesisId, message: "the intent names a thesis that does not exist for this symbol", data: intent });
         return;
       }
+      const isBuy = intent.action === "enter" || intent.action === "add";
       const decision = evaluate({
-        intent, thesis, price: priceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
+        intent, thesis, price: isBuy ? await currentPriceOf(intent.symbol) : null, decisionPrice: decisionPriceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
         entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk, regime: market.regime,
         sector: sectorFor(intent.symbol),
       });

@@ -15,6 +15,8 @@ export type RiskSettings = {
   cooldownTradingDays: number;
   watchTtlTradingDays: number;
   entryLimitBufferPct: number;
+  /** A buy is blocked when the price has fallen more than this since the model saw it. Small, to allow for a tick of noise. */
+  maxEntryDropPct: number;
   /** How many times one thesis may be added to after the entry. */
   maxAdds: number;
   /** Chandelier trailing stop: code raises a held stop to the highest close since entry minus this many ATRs. */
@@ -48,6 +50,7 @@ export const RISK_DEFAULTS: RiskSettings = {
   cooldownTradingDays: 1,
   watchTtlTradingDays: 3,
   entryLimitBufferPct: 0.002,
+  maxEntryDropPct: 0.001,
   maxAdds: 1,
   trailAtrMultiple: 3,
   breakevenAtR: 1.5,
@@ -72,6 +75,7 @@ export const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true
   cooldownTradingDays: { max: 30, whole: true },
   watchTtlTradingDays: { max: 30, whole: true },
   entryLimitBufferPct: { max: 0.05 },
+  maxEntryDropPct: { max: 0.1 },
   maxAdds: { max: 10, whole: true },
   trailAtrMultiple: { max: 20 },
   breakevenAtR: { max: 20 },

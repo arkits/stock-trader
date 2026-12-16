@@ -228,6 +228,46 @@ test("buys run in order of confidence and share one cash budget", async () => {
   expect(buys).toEqual([["ABC", 50], ["XYZ", 9]]);
 });
 
+/** Two watched theses and a decider that buys both; `during` runs while the model is "thinking". */
+function twoBuys(during: (s: ReturnType<typeof setup>) => void) {
+  const intents: Intent[] = [];
+  const s = setup({ deciderFor: () => ({ decide: async () => (during(s), intents) }) });
+  for (const [symbol, confidence] of [["XYZ", 0.9], ["ABC", 0.7]] as const) {
+    const t = createThesis(s.db, { symbol, fields: { ...TEST_FIELDS, confidence }, runId: 0, catalystPrice: 100, now: s.clock.t });
+    intents.push({ thesisId: t.id, symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
+  }
+  const bought = () => s.fake.state.orders.filter((o) => o.side === "buy").map((o) => o.symbol);
+  const rules = () => s.events().filter((e) => e.type === "risk.rejected").map((e) => [e.symbol, (e.data as { rule: string }).rule]);
+  return { s, bought, rules };
+}
+
+test("a price that fell while the model was deciding blocks the buy; one that rose does not", async () => {
+  const { s, bought, rules } = twoBuys((s) => Object.assign(s.fake.state.trades, { XYZ: 99.5, ABC: 100.5 }));
+  await s.tick();
+  expect(bought()).toEqual(["ABC"]);
+  expect(rules()).toEqual([["XYZ", "price_dropped"]]);
+  expect(getOpenThesisBySymbol(s.db, "XYZ")!.status).toBe("watching"); // reviewed again next run, at the new price
+});
+
+test("each buy is priced right before its own order, not once for the whole run", async () => {
+  const { s, bought, rules } = twoBuys(() => {});
+  const submit = s.app.deps.trading.submitOrder;
+  s.app.deps.trading.submitOrder = (req) => {
+    if (req.symbol === "XYZ") s.fake.state.trades.ABC = 99; // falls while the first buy is being filled
+    return submit(req);
+  };
+  await s.tick();
+  expect(bought()).toEqual(["XYZ"]);
+  expect(rules()).toEqual([["ABC", "price_dropped"]]);
+});
+
+test("a buy is blocked when its current price cannot be read", async () => {
+  const { s, bought, rules } = twoBuys((s) => { delete s.fake.state.trades.XYZ; });
+  await s.tick();
+  expect(bought()).toEqual(["ABC"]);
+  expect(rules()).toEqual([["XYZ", "no_price"]]);
+});
+
 test("entries approved earlier in the run count toward the position limit", async () => {
   const intents: Intent[] = [];
   const s = setup({ deciderFor: () => ({ decide: async () => intents }) });

@@ -8,6 +8,7 @@ import type { Thesis } from "../thesis/types";
 export type RuleName =
   | "thesis_state"
   | "no_price"
+  | "price_dropped"
   | "no_position"
   | "daily_loss_limit"
   | "entry_cutoff"
@@ -27,8 +28,10 @@ export type RuleName =
 export type RiskInput = {
   intent: Intent;
   thesis: Thesis;
-  /** Latest price of the symbol. */
+  /** Latest price of the symbol, read right before the order. Only buys need it. */
   price: number | null;
+  /** The price the model was shown when it decided. Only buys need it. */
+  decisionPrice: number | null;
   account: Account;
   positions: Position[];
   /** Cost of buys already approved earlier in this run. */
@@ -82,6 +85,12 @@ export function evaluate(input: RiskInput): RiskDecision {
   const isEnter = intent.action === "enter";
   const price = input.price;
   if (price === null || !(price > 0)) return reject("no_price", `no current price for ${intent.symbol}`);
+  // Deciding takes the model up to a minute or more. A stock that fell meanwhile is not the setup it approved.
+  const seen = input.decisionPrice;
+  if (seen === null || !(seen > 0)) return reject("no_price", `no record of the price ${intent.symbol} was decided at`);
+  if (price < seen * (1 - s.maxEntryDropPct) - EPS) {
+    return reject("price_dropped", `${usd(price)} is ${((1 - price / seen) * 100).toFixed(2)}% below the ${usd(seen)} it was decided at, the limit is ${+(s.maxEntryDropPct * 100).toPrecision(10)}%`);
+  }
 
   const lossFloor = account.lastEquity * (1 - s.dailyLossLimitPct);
   if (account.equity <= lossFloor + EPS) {

@@ -23,6 +23,7 @@ const FIELDS = [
   { key: "cooldownTradingDays", label: "Cooldown after a stop", unit: "days", note: "before re-entering" },
   { key: "watchTtlTradingDays", label: "Watch expires after", unit: "days", note: "if never entered" },
   { key: "entryLimitBufferPct", label: "Limit above last price", unit: "pct", note: "for entry orders" },
+  { key: "maxEntryDropPct", label: "Block a buy if price fell", unit: "pct", note: "since the model decided" },
   { key: "minRewardRisk", label: "Lowest reward to risk", unit: "multiple", note: "target vs stop distance, for entries" },
   { key: "trailAtrMultiple", label: "Trailing stop", unit: "multiple", note: "ATRs under the highest close since entry" },
   { key: "breakevenAtR", label: "Stop to breakeven at", unit: "multiple", note: "times the initial risk in profit" },
