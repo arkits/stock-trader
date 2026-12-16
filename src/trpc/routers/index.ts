@@ -1,5 +1,6 @@
 import { router } from "../trpc";
 import { configRouter } from "./config";
+import { dbRouter } from "./db";
 import { logRouter } from "./log";
 import { portfolioRouter } from "./portfolio";
 import { runsRouter } from "./runs";
@@ -13,6 +14,7 @@ export function createAppRouter() {
     theses: thesesRouter,
     runs: runsRouter,
     log: logRouter,
+    db: dbRouter,
     config: configRouter,
   });
 }

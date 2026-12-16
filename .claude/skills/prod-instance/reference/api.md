@@ -60,6 +60,10 @@ Day P&L = `equity - lastEquity`. `unrealizedPlPct` is already a percent (3 = 3%)
 **`log.llmCall`** `{id}` → the full `llm_calls` row: `systemPrompt, userPrompt, rawResponse, parsed, ok, error, tokens, costUsd, latencyMs`. Large — pipe through `jq` and pick fields.
 **`log.llmTotals`** `{from?, to?}` → `[{provider, model, calls, failures, inputTokens, outputTokens, costUsd}]`. On `claude-sdk` the cost is notional (subscription), not billed.
 
+## db
+
+**`db.query`** `{sql, limit?=200 (≤1000)}` → `{rows, truncated}`. One read-only `SELECT`, `WITH` or `EXPLAIN` against the live database, stopped after 5 seconds. `BAD_REQUEST` carries SQLite's message. Use `sql.sh`, which wraps it.
+
 ## config
 
 **`config.get`** → running config without secrets: `alpaca.baseUrl, dataDir, port, loopIntervalMinutes, tickOffsetMinutes, dryRun, llm {provider, fallbackProvider, models}, discovery {...}, gotify {url, configured}, dashboardPasswordSet`.

@@ -25,7 +25,7 @@ References (read the one you need):
 ## Choosing a source
 
 1. **tRPC (`api.sh`)** first: it is what the dashboard sees, includes the live broker account/positions, and needs no SSH.
-2. **SQL (`sql.sh`)** when you need aggregates, joins, or fields the API doesn't expose (e.g. win rate from `lessons`, orders across theses, `settings` rows). Opened `readonly` inside the container, so writes fail.
+2. **SQL (`sql.sh`)** when you need aggregates, joins, or fields the API doesn't expose (e.g. win rate from `lessons`, orders across theses, `settings` rows). It goes through the `db.query` endpoint (no SSH): read-only, at most 1000 rows and 5 seconds.
 3. **Logs (`logs.sh`)** for crashes, startup, and anything that happened outside a run. The `events` table already holds every structured event, so prefer `log.events` for history.
 
 ## Answering well
@@ -49,4 +49,4 @@ Not covered here, and needing the user's explicit go-ahead each time: changing D
 
 Defaults are in `scripts/env.sh` and can be overridden by env vars: `ST_URL` (`http://100.82.97.113:4108`, Tailscale), `ST_SSH` (`arkits@agnee`), `ST_APP` (`stock-trader`). If the app is given a `DASHBOARD_PASSWORD`, export it and the scripts send Basic auth. `/healthz` is always open.
 
-Troubleshooting: curl timeout → Tailscale is down on this machine or the container is stopped (`logs.sh dokku`). `401` → `DASHBOARD_PASSWORD` needed. `sql.sh` fails with "No such container" → app isn't running.
+Troubleshooting: curl timeout → Tailscale is down on this machine or the container is stopped (`logs.sh dokku`). `401` → `DASHBOARD_PASSWORD` needed. SSH only matters for `logs.sh`; `sql.sh` and `api.sh` use HTTP.
