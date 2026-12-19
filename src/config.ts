@@ -26,6 +26,7 @@ export type Config = {
   /** Minutes added to every tick time, to land just after the news feed's bursts. Below the loop interval. */
   tickOffsetMinutes: number;
   dryRun: boolean;
+  draftCooldown: "off" | "observe" | "enforce";
   llm: {
     provider: ProviderName;
     fallbackProvider: ProviderName | null;
@@ -64,6 +65,7 @@ const EnvSchema = z.object({
   TICK_OFFSET_MINUTES: str,
   DISCOVERY_SCAN_MARKET: str,
   DRY_RUN: str,
+  DRAFT_COOLDOWN: z.enum(["off", "observe", "enforce"]).default("observe"),
   LLM_PROVIDER: provider,
   LLM_FALLBACK_PROVIDER: provider,
   OPENROUTER_API_KEY: str,
@@ -183,6 +185,7 @@ export function loadConfig(env: Env = process.env): Config {
     port: positiveNumber(e.PORT, 4108, "PORT"),
     loopIntervalMinutes,
     tickOffsetMinutes,
+    draftCooldown: e.DRAFT_COOLDOWN,
     dryRun: (e.DRY_RUN ?? "true").toLowerCase() !== "false",
     llm: {
       provider: llmProvider,

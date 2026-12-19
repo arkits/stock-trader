@@ -102,7 +102,7 @@ The bot records a client order ID before submission. It checks unresolved submis
 
 Sizing uses the highest permitted fill price. A daily loss breach observed during regular hours blocks entries and adds for that account through the rest of the Eastern trading date, even if equity recovers. Exits and protective stops remain available. Post-mortems use recorded fills including trims and adds, before fees. Missing fill timestamps fall back to the time the bot observed the fill.
 
-See [historical replay and model scheduling](docs/replay-and-review-experiments.md) for the paper account comparison and proposed experiments.
+See [historical replay and model scheduling](docs/replay-and-review-experiments.md) for export instructions, paper ledger verification, policy simulations and the repeat-draft audit. Run `bun run replay FILE` for an offline simulation. The running trader defaults to `DRAFT_COOLDOWN=observe`, which logs potential savings and still runs every draft and review.
 
 ## Development
 

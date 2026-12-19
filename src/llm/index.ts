@@ -29,6 +29,7 @@ export function createLlm(deps: {
   providers?: Partial<Record<ProviderName, LlmProvider>>;
   now?: Now;
   timeoutMs?: number;
+  retryInvalid?: boolean;
 }): Llm {
   const { config, db } = deps;
   const now = deps.now ?? (() => new Date());
@@ -108,7 +109,7 @@ export function createLlm(deps: {
     try {
       return await callOnce(name, req, runId);
     } catch (err) {
-      if (err instanceof LlmError && err.kind === "invalid_output") return callOnce(name, req, runId);
+      if (deps.retryInvalid !== false && err instanceof LlmError && err.kind === "invalid_output") return callOnce(name, req, runId);
       throw err;
     }
   }

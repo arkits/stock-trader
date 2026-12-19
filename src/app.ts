@@ -31,7 +31,7 @@ export function createApp(config: Config, overrides: Partial<AppDeps> = {}): App
     alerts,
     mirrors: overrides.mirrors ?? createMirrors(config, alerts, now),
     sectors: overrides.sectors ?? createNasdaqSectorSource(),
-    deciderFor: overrides.deciderFor ?? ((log) => createPipelineDecider({ db, llm, log })),
+    deciderFor: overrides.deciderFor ?? ((log) => createPipelineDecider({ db, llm, log, cooldown: config.draftCooldown })),
     now,
     sleep: overrides.sleep,
   };

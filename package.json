@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint ./src dashboard/src",
     "test": "bun test",
+    "replay:export": "bun run src/replay/export.ts",
+    "replay": "bun run src/replay/cli.ts",
     "db:generate": "drizzle-kit generate"
   },
   "engines": {

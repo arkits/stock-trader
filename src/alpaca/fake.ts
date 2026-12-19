@@ -42,6 +42,7 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
   marketData: MarketDataClient;
   news: NewsClient;
   state: FakeState;
+  applyFill: (order: BrokerOrder, qty: number, price: number) => void;
 } {
   const state: FakeState = {
     account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false },
@@ -249,5 +250,5 @@ export function createFakeAlpaca(init: Partial<FakeState> = {}): {
     },
   };
 
-  return { trading, marketData, news, state };
+  return { trading, marketData, news, state, applyFill };
 }

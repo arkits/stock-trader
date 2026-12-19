@@ -4,6 +4,15 @@ import type { EventLog } from "../log/events";
 import { closeThesis, listOpenTheses } from "./store";
 import type { Thesis } from "./types";
 
+/** Shared with draft scheduling so a mandatory sale frees capacity before drafting. */
+export function needsExit(thesis: Thesis, ctx: RunContext): "stop" | "intraday_close" | null {
+  if (thesis.status !== "active") return null;
+  const last = ctx.snapshots[thesis.symbol]?.price.last ?? ctx.positions.find((p) => p.symbol === thesis.symbol)?.currentPrice ?? null;
+  if (last !== null && last <= thesis.current.stopPrice) return "stop";
+  if (thesis.current.horizon === "intraday" && (ctx.slot.isLastTick || heldOvernight(thesis, ctx))) return "intraday_close";
+  return null;
+}
+
 /**
  * Rules code applies to theses no matter what the model said: a position at or below its stop is sold,
  * an intraday position is sold at the last tick, and a watched thesis nobody entered is closed after a few days.
@@ -13,15 +22,16 @@ export function ruleIntents(ctx: RunContext, db: Db, log: EventLog, opts: { watc
   const ttl = opts.watchTtlTradingDays ?? 3;
   const intents: Intent[] = [];
   for (const thesis of listOpenTheses(db)) {
+    const exit = needsExit(thesis, ctx);
     const last = ctx.snapshots[thesis.symbol]?.price.last ?? ctx.positions.find((p) => p.symbol === thesis.symbol)?.currentPrice ?? null;
-    if (thesis.status === "active" && last !== null && last <= thesis.current.stopPrice) {
+    if (exit === "stop") {
       // The resting stop order should have sold already. It has not when the stop was just moved above the market
       // (the broker refuses such an order) or was never accepted; either way the position has no protection left.
       intents.push({
         thesisId: thesis.id, symbol: thesis.symbol, action: "exit", trimFraction: null,
         reason: `price ${last} is at or below the stop ${thesis.current.stopPrice}`, source: "rule", closeReason: "stop",
       });
-    } else if (thesis.status === "active" && thesis.current.horizon === "intraday" && (ctx.slot.isLastTick || heldOvernight(thesis, ctx))) {
+    } else if (exit === "intraday_close") {
       intents.push({
         thesisId: thesis.id, symbol: thesis.symbol, action: "exit", trimFraction: null,
         reason: ctx.slot.isLastTick ? "intraday thesis closed at the last tick of the day" : "intraday thesis still held from an earlier session",

@@ -4,8 +4,10 @@ import { floorPrice } from "../lib/price";
 import { type Llm, LlmError } from "../llm/types";
 import type { EventLog } from "../log/events";
 import { headlineCounts, newsForSymbolSince } from "../pipeline/news";
-import { closeThesis, createThesis, getThesis, lastReviews, lessonsFor, recordReview, reviseThesis } from "../thesis/store";
+import { needsExit } from "../thesis/rules";
+import { closeThesis, createThesis, getThesis, lastReviews, lessonsFor, listOpenTheses, recordReview, reviseThesis } from "../thesis/store";
 import type { Thesis, ThesisFields } from "../thesis/types";
+import { type DraftCooldown, draftCooldown } from "./draft-cooldown";
 import { draftPrompt, reviewPrompt } from "./prompts";
 import { DraftSchema, type Review, ReviewSchema } from "./schemas";
 import type { Candidate, Decider, Intent, RunContext } from "./types";
@@ -53,8 +55,9 @@ function usableRevision(revision: Review["revision"], thesis: Thesis, last: numb
   return { patch, ignored };
 }
 
-export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; concurrency?: number }): Decider {
+export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; concurrency?: number; cooldown?: DraftCooldown }): Decider {
   const { db, llm, log } = deps;
+  const mode = deps.cooldown ?? "observe";
   const concurrency = deps.concurrency ?? 4;
 
   /** Lowers `target.entryMaxPrice` in place when it breaks the reward-to-risk rule, and logs it. */
@@ -169,8 +172,13 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     }
   }
 
-  async function draft(ctx: RunContext, candidate: Candidate): Promise<Intent[]> {
+  async function draft(ctx: RunContext, candidate: Candidate, cache: ReturnType<typeof draftCooldown>): Promise<Intent[]> {
     const { symbol } = candidate;
+    const check = cache.check(candidate);
+    if (check?.match && mode === "enforce") {
+      log.emit({ type: "draft.skipped", symbol, message: "Recent pass with unchanged signals and no capacity", data: check.match });
+      return [];
+    }
     const prompt = draftPrompt({
       now: ctx.now, slot: ctx.slot, symbol, company: candidate.company, news: candidate.news, counts: headlineCounts(db, symbol, ctx.now),
       snapshot: candidate.snapshot, market: ctx.market, portfolio: ctx.portfolio, lessons: lessonsFor(db, symbol),
@@ -180,10 +188,19 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
       result = await llm.generate({ tier: "strong", purpose: "thesis.draft", ...prompt, schema: DraftSchema, symbol }, ctx.runId);
     } catch (err) {
       if (!(err instanceof LlmError)) throw err;
+      check?.record("error", 0);
+      if (check?.match) log.emit({ type: "draft.would_skip", symbol, message: "Repeat draft failed", data: { ...check.match, decision: "error" } });
       log.emit({ type: "thesis.draft_failed", level: "warn", symbol, message: `${err.kind}: ${err.message}` });
       return [];
     }
     const d = result.data;
+    check?.record(d.decision, result.callId);
+    if (check?.match) {
+      log.emit({
+        type: "draft.would_skip", symbol, message: `Repeat draft returned ${d.decision}`,
+        data: { ...check.match, decision: d.decision, enterNow: d.enterNow, llmCallId: result.callId, costUsd: result.usage.costUsd },
+      });
+    }
     if (d.decision !== "thesis" || !d.thesis) {
       log.emit({ type: "thesis.passed", symbol, message: d.reason, data: { decision: d.decision, bearCase: d.bearCase, llmCallId: result.callId } });
       return [];
@@ -218,8 +235,13 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
       // Re-read each thesis so a review never works from a copy that an earlier step in this run has changed.
       const theses = ctx.openTheses.map((t) => getThesis(db, t.id)).filter((t): t is Thesis => t !== null && t.status !== "closed");
       const reviewed = await mapPool(theses, concurrency, (thesis) => review(ctx, thesis));
-      const drafted = await mapPool(ctx.candidates, concurrency, (candidate) => draft(ctx, candidate));
-      return [...reviewed.flat(), ...drafted.flat()];
+      const intents = reviewed.flat();
+      const saleProposed = intents.some((i) => i.action === "exit" || i.action === "trim") ||
+        (ctx.portfolio.openPositions >= ctx.portfolio.maxOpenPositions && listOpenTheses(db).some((t) => needsExit(t, ctx)));
+      const cache = draftCooldown(db, ctx, saleProposed, mode);
+      const drafted = await mapPool(ctx.candidates, concurrency, (candidate) => draft(ctx, candidate, cache));
+      cache.save();
+      return [...intents, ...drafted.flat()];
     },
   };
 }
