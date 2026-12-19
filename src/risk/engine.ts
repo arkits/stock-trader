@@ -44,6 +44,7 @@ export type RiskInput = {
   /** A thesis on this symbol was stopped out within the cooldown. */
   stoppedOutRecently: boolean;
   minutesToClose: number | null;
+  dailyLossHalted?: boolean;
   settings: RiskSettings;
   /** The market regime. Risk-off lowers the invested cap. Defaults to risk_on. */
   regime?: Regime;
@@ -61,6 +62,8 @@ export type RiskDecision =
   | { ok: false; rule: RuleName; detail: string };
 
 const EPS = 1e-9;
+export const atDailyLimit = (account: Account, settings: RiskSettings): boolean =>
+  account.equity <= account.lastEquity * (1 - settings.dailyLossLimitPct) + EPS;
 const reject = (rule: RuleName, detail: string): RiskDecision => ({ ok: false, rule, detail });
 const usd = (n: number): string => `$${n.toFixed(2)}`;
 
@@ -97,7 +100,8 @@ export function evaluate(input: RiskInput): RiskDecision {
   }
 
   const lossFloor = account.lastEquity * (1 - s.dailyLossLimitPct);
-  if (account.equity <= lossFloor + EPS) {
+  if (input.dailyLossHalted) return reject("daily_loss_limit", "the daily loss limit was already reached this session");
+  if (atDailyLimit(account, s)) {
     return reject("daily_loss_limit", `equity ${usd(account.equity)} is at or below ${usd(lossFloor)}, ${s.dailyLossLimitPct * 100}% under the previous close`);
   }
   if (input.minutesToClose === null || input.minutesToClose < s.entryCutoffMinutes) {
@@ -113,7 +117,8 @@ export function evaluate(input: RiskInput): RiskDecision {
   if (isEnter && input.stoppedOutRecently) {
     return reject("cooldown", `${intent.symbol} was stopped out within ${s.cooldownTradingDays} trading day(s)`);
   }
-  const { confidence, stopPrice, entryMaxPrice } = thesis.current;
+  const { confidence, entryMaxPrice } = thesis.current;
+  const stopPrice = roundPrice(thesis.current.stopPrice);
   if (confidence < s.minConfidence) return reject("min_confidence", `confidence ${confidence} is below ${s.minConfidence}`);
   if (!isEnter && thesis.adds >= s.maxAdds) return reject("add_limit", `this thesis has been added to ${thesis.adds} time(s), the limit is ${s.maxAdds}`);
   if (price > entryMaxPrice + EPS) return reject("price_above_entry_max", `price ${usd(price)} is above the thesis maximum ${usd(entryMaxPrice)}`);
@@ -135,14 +140,23 @@ export function evaluate(input: RiskInput): RiskDecision {
     }
   }
 
-  const byPosition = Math.floor((account.equity * s.maxPositionPct) / price + EPS);
-  const byRisk = Math.floor((account.equity * s.riskPerTradePct) / (price - stopPrice) + EPS);
+  // Keep the buffer only where the worst permitted fill still meets the stop and reward limits.
+  const rewardCeiling = isEnter ? (thesis.current.targetPrice + s.minRewardRisk * stopPrice) / (1 + s.minRewardRisk) : Infinity;
+  const limitPrice = Math.min(
+    roundPrice(price * (1 + s.entryLimitBufferPct)),
+    floorPrice(Math.min(entryMaxPrice, stopPrice / (1 - s.maxStopPct), rewardCeiling))
+  );
+  if (stopPrice <= 0 || limitPrice <= stopPrice || stopPrice > limitPrice * (1 - s.minStopPct) + EPS) {
+    return reject("stop_invalid", `stop ${stopPrice} is too close to the rounded limit ${limitPrice}`);
+  }
+  const byPosition = Math.floor((account.equity * s.maxPositionPct) / limitPrice + EPS);
+  const byRisk = Math.floor((account.equity * s.riskPerTradePct) / (limitPrice - stopPrice) + EPS);
   const target = Math.min(byPosition, byRisk) - (isEnter ? 0 : held);
 
   const invested = input.positions.reduce((sum, p) => sum + p.marketValue, 0);
   const regime = input.regime ?? "risk_on";
   const cap = investedCapFor(s, regime);
-  const headroom = Math.floor((account.equity * cap - invested - input.committedCash) / price + EPS);
+  const headroom = Math.floor((account.equity * cap - invested - input.committedCash) / limitPrice + EPS);
   if (headroom <= 0) {
     const why = cap < s.maxInvestedPct ? ` (${regime}: SPY is below its 200-day average)` : "";
     return reject("max_invested", `${usd(invested + input.committedCash)} invested or committed, the limit is ${usd(account.equity * cap)}${why}`);
@@ -153,12 +167,11 @@ export function evaluate(input: RiskInput): RiskDecision {
     if (isEnter && inSector >= s.maxPositionsPerSector) {
       return reject("sector_cap", `${inSector} positions already in ${name}, the limit is ${s.maxPositionsPerSector}`);
     }
-    sectorRoom = Math.floor((account.equity * s.maxSectorPct - exposure) / price + EPS);
+    sectorRoom = Math.floor((account.equity * s.maxSectorPct - exposure) / limitPrice + EPS);
     if (sectorRoom <= 0) {
       return reject("sector_cap", `${usd(exposure)} already in ${name}, the limit is ${usd(account.equity * s.maxSectorPct)}`);
     }
   }
-  const limitPrice = Math.min(roundPrice(price * (1 + s.entryLimitBufferPct)), floorPrice(entryMaxPrice));
   const affordable = Math.floor((account.cash - input.committedCash) / limitPrice + EPS);
   if (affordable <= 0) {
     return reject("insufficient_cash", `${usd(account.cash - input.committedCash)} of cash left, one share costs ${usd(limitPrice)}`);

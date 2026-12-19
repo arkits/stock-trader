@@ -17,7 +17,7 @@ test("a filled stop closes the thesis as stop at the fill price", async () => {
   s.alerts.length = 0;
   s.clock.t = new Date(later);
   await reconcile(s.deps, 6, OPEN);
-  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "stop", exitPrice: 95.8, qty: 0, closedAt: later });
+  expect(s.thesis(thesis.id)).toMatchObject({ status: "closed", closeReason: "stop", exitPrice: 95.8, qty: 0, closedAt: stop.filledAt });
   expect(s.rows().find((r) => r.role === "stop")).toMatchObject({ status: "filled", filledQty: 50, filledAvgPrice: 95.8 });
   expect(s.alerts.map((a) => a.title)).toEqual(["Stopped out: sold 50 XYZ @ 95.80"]);
   expect(s.submitted.length).toBe(2);

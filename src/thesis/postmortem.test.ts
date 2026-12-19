@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { openDb } from "../db";
-import { equitySnapshots, lessons } from "../db/schema";
+import { equitySnapshots, lessons, orders } from "../db/schema";
 import { createFakeLlm } from "../llm/fake";
 import { LlmError } from "../llm/types";
 import { createEventLog } from "../log/events";
 import { TEST_FIELDS, eventsOf } from "../testing";
-import { writePostmortems } from "./postmortem";
+import { measure, writePostmortems } from "./postmortem";
 import { closeThesis, createThesis, insertLesson, markEntered, recordReview } from "./store";
 import type { CloseReason } from "./types";
 
@@ -122,4 +122,26 @@ test("the prompt carries the thesis, its reviews and the measured result", async
   expect(payload.result).toMatchObject({ outcome: "win", returnPct: 4, holdingDays: 1 });
   expect(payload.reviews).toMatchObject([{ action: "exit", reason: "take it" }]);
   expect(s.llm.calls[0]!.system).toMatch(/lesson/i);
+});
+
+test("trims and adds contribute to gross returns even when the final sale is a loss", async () => {
+  const s = setup();
+  const t = s.trade("XYZ", 100, 98);
+  const fills = [
+    { role: "entry", side: "buy", qty: 10, price: 100 },
+    { role: "trim", side: "sell", qty: 7, price: 130 },
+    { role: "add", side: "buy", qty: 2, price: 110 },
+    { role: "exit", side: "sell", qty: 5, price: 98 },
+  ] as const;
+  for (const f of fills) {
+    s.db.insert(orders).values({
+      clientOrderId: f.role, symbol: t.symbol, thesisId: t.id, runId: 1, role: f.role, side: f.side, type: "market",
+      qty: f.qty, filledQty: f.qty, filledAvgPrice: f.price, status: "filled", submittedAt: opened.toISOString(),
+    }).run();
+  }
+  await s.run();
+  expect(s.stored()[0]).toMatchObject({ outcome: "win", returnPct: 14.7541 });
+  expect(JSON.parse(s.llm.calls[0]!.user).fills).toHaveLength(4);
+  s.db.$client.run("update orders set filled_qty=4 where role='exit'");
+  expect(measure(s.db, t).outcome).toBe("unknown");
 });

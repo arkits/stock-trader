@@ -7,7 +7,7 @@ import { DONE_STATUSES, type ExecDeps, clientOrderId } from "../execution/execut
 import { type EventLog, type Now, createEventLog } from "../log/events";
 import { dailySummary } from "../pipeline/postclose";
 import { reconcile } from "../pipeline/reconcile";
-import { type TradeContext, executeIntents } from "../pipeline/trade";
+import { type TradeContext, checkDailyLoss, executeIntents } from "../pipeline/trade";
 import { getRisk } from "../risk/settings";
 import { closeThesis, getOpenThesisBySymbol, getThesis, listTheses, reviseThesis } from "../thesis/store";
 import type { Thesis, ThesisFields } from "../thesis/types";
@@ -22,8 +22,6 @@ type MirrorRun = TradeContext & {
   /** The main account's buys that filled. Only these are followed: nobody reviews an unentered thesis as a holding. */
   filledBuys: Intent[];
   canTrade: boolean;
-  /** The ET trading date. */
-  date: string;
   spyPrice: number | null;
   postclose: boolean;
 };
@@ -45,7 +43,7 @@ export async function runMirror(deps: MirrorDeps, run: MirrorRun): Promise<void>
       log.emit({ type: "mirror.failed", level: "error", message, error: err });
       if (getSetting(mirror.db, "failing") !== "true") {
         setSetting(mirror.db, "failing", "true");
-        await mirror.alerts.send("Account run failed", `${message}. Its stops stay at the broker. The next run tries again.`, 8);
+        await mirror.alerts.send("Account run failed", `${message}. Verify broker orders and stop coverage. The next run tries again.`, 8);
       }
     }
   } catch (err) {
@@ -58,7 +56,7 @@ async function follow(deps: MirrorDeps, run: MirrorRun, log: EventLog): Promise<
   const { db, trading, config } = mirror;
   const now = deps.now();
   const exec: ExecDeps = { db, trading, log, alerts: mirror.alerts, now: deps.now, sleep: deps.sleep };
-  const gate = () => mirrorGate(mirror, { canTrade: run.canTrade, forceDryRun: deps.forceDryRun });
+  const gate = () => mirrorGate(mirror, { canTrade: run.canTrade && run.inSession(), forceDryRun: deps.forceDryRun });
   const risk = getRisk(db);
   startDay(db, run.date);
 
@@ -73,12 +71,7 @@ async function follow(deps: MirrorDeps, run: MirrorRun, log: EventLog): Promise<
     type: "mirror.preflight", message: gate().allowed ? "trading allowed" : `no orders this run: ${(gate() as { reason: string }).reason}`,
     data: { gate: gate(), equity: account.equity, cash: account.cash, lastEquity: account.lastEquity, allocationUsd: config.allocationUsd },
   });
-  if (account.equity <= account.lastEquity * (1 - risk.dailyLossLimitPct) && getSetting(db, "loss_limit_alerted_on") !== run.date) {
-    setSetting(db, "loss_limit_alerted_on", run.date);
-    const message = `Equity $${account.equity.toFixed(2)} is at or under the daily loss limit (it started the day at $${account.lastEquity.toFixed(2)}). No new entries today; exits still run.`;
-    log.emit({ type: "risk.daily_loss_limit", level: "warn", message });
-    await mirror.alerts.send("Daily loss limit hit", message, 8);
-  }
+  if (run.inSession()) await checkDailyLoss(exec, run.date, account, risk);
 
   const intents: Intent[] = [];
   for (const thesis of listTheses(db, "active")) {
@@ -93,6 +86,7 @@ async function follow(deps: MirrorDeps, run: MirrorRun, log: EventLog): Promise<
   await executeIntents(exec, { ...run, intents, account, positions, risk, gate });
 
   const [end, endPositions] = await Promise.all([trading.getAccount(), trading.getPositions()]);
+  if (run.inSession()) await checkDailyLoss(exec, run.date, end, risk);
   const invested = endPositions.reduce((sum, p) => sum + p.marketValue, 0);
   setSetting(db, "last_pnl", String(end.equity - config.allocationUsd));
   db.insert(equitySnapshots).values({ runId: run.runId, ts: now.toISOString(), equity: end.equity, cash: end.cash, invested, spyPrice: run.spyPrice }).run();
@@ -147,7 +141,7 @@ function copyRevision(deps: MirrorDeps, runId: number, thesis: Thesis, log: Even
   const main = original(deps.mainDb, thesis);
   if (!main || main.status !== "active") return;
   // Same floor as reviseThesis applies, so an unchanged thesis does not get a new version every run.
-  const fields: ThesisFields = { ...main.current, stopPrice: Math.max(main.current.stopPrice, thesis.entryStopPrice ?? 0) };
+  const fields: ThesisFields = { ...main.current, stopPrice: Math.max(main.current.stopPrice, thesis.current.stopPrice, thesis.entryStopPrice ?? 0) };
   if (Bun.deepEquals(fields, thesis.current)) return;
   reviseThesis(deps.mirror.db, thesis.id, fields, runId, deps.now());
   if (fields.stopPrice !== thesis.current.stopPrice) {

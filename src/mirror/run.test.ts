@@ -67,11 +67,11 @@ const own = (symbol: string, qty: number): Position => ({ symbol, qty, avgEntryP
 test("a filled entry is followed, sized from the allocation and not the whole account, with its own stop", async () => {
   const s = setup();
   const id = await s.enter();
-  expect(getThesis(s.db, id)).toMatchObject({ status: "active", qty: 50 }); // 5% of 100,000
-  expect(s.copy(id)).toMatchObject({ status: "active", qty: 10, entryPrice: 100, symbol: "XYZ" }); // 5% of 20,000
-  expect(s.stops()).toEqual([[10, 96]]);
+  expect(getThesis(s.db, id)).toMatchObject({ status: "active", qty: 49 }); // 5% of 100,000
+  expect(s.copy(id)).toMatchObject({ status: "active", qty: 9, entryPrice: 100, symbol: "XYZ" }); // 5% of 20,000
+  expect(s.stops()).toEqual([[9, 96]]);
   const trading = await s.mirror.trading.getAccount();
-  expect(trading).toMatchObject({ equity: 20_000, lastEquity: 20_000, cash: 19_000 });
+  expect(trading).toMatchObject({ equity: 20_000, lastEquity: 20_000, cash: 19_100 });
 });
 
 test("nothing is sent while either lock is closed, or with DRY_RUN on", async () => {
@@ -149,7 +149,7 @@ test("a raised stop is carried over once, not as a new version every run", async
   const id = await s.enter();
   reviseThesis(s.db, id, { stopPrice: 98 }, 2, s.now.t);
   await s.run();
-  expect(s.stops()).toEqual([[10, 98]]);
+  expect(s.stops()).toEqual([[9, 98]]);
   const version = s.copy(id)!.currentVersion;
   await s.run();
   expect(s.copy(id)!.currentVersion).toBe(version);
@@ -196,8 +196,8 @@ test("a paper position that vanished by hand does not sell the real one; the own
   for (const x of s.main.state.orders) if (x.status === "accepted") x.status = "canceled";
   await s.run();
   expect(getThesis(s.db, id)).toMatchObject({ status: "closed", closeReason: "manual" });
-  expect(s.copy(id)).toMatchObject({ status: "active", qty: 10 });
-  expect(s.stops()).toEqual([[10, 96]]);
+  expect(s.copy(id)).toMatchObject({ status: "active", qty: 9 });
+  expect(s.stops()).toEqual([[9, 96]]);
   expect(s.alerts).toContain("[live] XYZ is on its own");
 });
 
@@ -207,7 +207,7 @@ test("a replaced main database whose ids start over does not steer or sell an un
   s.db.$client.run("update theses set created_at = '2027-01-01T00:00:00.000Z', status = 'closed', close_reason = 'stop', qty = 0");
   s.main.state.positions = [];
   await s.run();
-  expect(s.copy(id)).toMatchObject({ status: "active", qty: 10 });
+  expect(s.copy(id)).toMatchObject({ status: "active", qty: 9 });
 });
 
 test("the daily loss limit follows the allocation and blocks buys but not exits", async () => {
@@ -215,15 +215,15 @@ test("the daily loss limit follows the allocation and blocks buys but not exits"
   saveRiskOverrides(s.mirror.db, { maxPositionPct: 0.5, riskPerTradePct: 0.05 });
   const id = await s.enter();
   const qty = s.copy(id)!.qty;
-  expect(qty).toBe(100);
-  s.price(95.9); // the paper broker's stop never fires by itself in this fake; 100 × 4.1 = 410, just over 2% of 20,000
+  expect(qty).toBe(99);
+  s.price(95.9); // the paper broker's stop never fires by itself in this fake; 99 × 4.1 = 405.9, just over 2% of 20,000
   await s.run();
   expect(s.types()).toContain("risk.daily_loss_limit");
-  expect((await s.mirror.trading.getAccount()).equity).toBeCloseTo(19_590);
+  expect((await s.mirror.trading.getAccount()).equity).toBeCloseTo(19_594.1);
   s.plan.intents = [s.intent(id, "exit")];
   await s.run();
   expect(s.copy(id)!.status).toBe("closed");
-  expect((await s.mirror.trading.getAccount())).toMatchObject({ equity: 19_590, cash: 19_590 });
+  expect((await s.mirror.trading.getAccount())).toMatchObject({ equity: 19_594.1, cash: 19_594.1 });
 });
 
 test("an entry the broker took but the bot never stored is found again and protected", async () => {
@@ -234,8 +234,8 @@ test("an entry the broker took but the bot never stored is found again and prote
   s.mirror.db.$client.run("update theses set status = 'watching', qty = 0, entry_price = null, entry_stop_price = null");
   s.live.state.orders = s.live.state.orders.filter((x) => x.type !== "stop");
   await s.run();
-  expect(s.copy(id)).toMatchObject({ status: "active", qty: 10, entryPrice: 100 });
-  expect(s.stops()).toEqual([[10, 96]]);
+  expect(s.copy(id)).toMatchObject({ status: "active", qty: 9, entryPrice: 100 });
+  expect(s.stops()).toEqual([[9, 96]]);
 });
 
 test("cash never exceeds what the account can buy without borrowing", async () => {
@@ -265,9 +265,26 @@ test("the owner's own stop on a stock the bot also holds survives the bot's stop
   });
   reviseThesis(s.db, id, { stopPrice: 98 }, 2, s.now.t);
   await s.run();
-  expect(s.stops().sort()).toEqual([[10, 98], [7, 80]]);
+  expect(s.stops().sort()).toEqual([[7, 80], [9, 98]]);
   s.plan.intents = [s.intent(id, "exit")];
   await s.run();
   expect(s.stops()).toEqual([[7, 80]]);
   expect(s.live.state.positions.map((p) => p.qty)).toEqual([7]);
+});
+
+test("a follower daily halt blocks it alone even after equity recovers", async () => {
+  const s = setup();
+  saveRiskOverrides(s.mirror.db, { dailyLossLimitPct: 0.001 });
+  await s.enter();
+  s.price(97);
+  await s.run();
+  expect(getSetting(s.mirror.db, "loss_halted_on")).toBe(TEST_SESSION.date);
+  expect(getSetting(s.db, "loss_halted_on")).toBeNull();
+  s.price(100);
+  const abc = s.thesis("ABC");
+  s.plan.intents = [s.intent(abc.id, "enter", { symbol: "ABC" })];
+  await s.run();
+  expect(getThesis(s.db, abc.id)?.status).toBe("active");
+  expect(s.events().some((e) => e.symbol === "ABC" && e.type === "risk.rejected" && e.message.includes("daily_loss_limit"))).toBe(true);
+  expect(s.live.state.positions.map((p) => p.symbol)).toEqual(["XYZ"]);
 });

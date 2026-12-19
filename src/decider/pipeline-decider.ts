@@ -26,11 +26,11 @@ export function cappedEntryMax(f: Pick<ThesisFields, "entryMaxPrice" | "targetPr
 
 /**
  * The revision fields worth applying. Nulls mean "unchanged". Values that cannot be right are left out and named:
- * a price that is not positive, a stop on a held position at or above the current price (it would sell at once), or new
+ * a price that is not positive, a held stop too close to the current price, or new
  * exit conditions on a held position. Those are fixed at the entry, like the stop's floor, so a losing trade cannot be
  * given easier terms to stay open.
  */
-function usableRevision(revision: Review["revision"], thesis: Thesis, last: number | null) {
+function usableRevision(revision: Review["revision"], thesis: Thesis, last: number | null, minStopPct: number) {
   const patch: Partial<ThesisFields> = {};
   const ignored: string[] = [];
   if (!revision) return { patch, ignored };
@@ -46,8 +46,8 @@ function usableRevision(revision: Review["revision"], thesis: Thesis, last: numb
     const value = revision[key];
     if (value === null) continue;
     if (!(value > 0)) ignored.push(`${key} ${value} is not a positive price`);
-    else if (key === "stopPrice" && thesis.status === "active" && last !== null && value >= last) {
-      ignored.push(`stopPrice ${value} is at or above the current price ${last}`);
+    else if (key === "stopPrice" && thesis.status === "active" && (last === null || value > last * (1 - minStopPct / 100))) {
+      ignored.push(`stopPrice ${value} cannot be verified at the required distance below ${last}`);
     } else patch[key] = value;
   }
   return { patch, ignored };
@@ -106,7 +106,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
 
     let resultingVersion: number | null = null;
     if (r.verdict === "revise") {
-      const { patch, ignored } = usableRevision(r.revision, thesis, last);
+      const { patch, ignored } = usableRevision(r.revision, thesis, last, ctx.portfolio.minStopPct);
       if (ignored.length) {
         log.emit({ type: "thesis.revision_ignored", level: "warn", symbol, thesisId, message: ignored.join("; "), data: { ignored } });
       }
@@ -117,7 +117,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
         if (revised.stopClamped) {
           log.emit({
             type: "thesis.stop_clamped", level: "warn", symbol, thesisId,
-            message: `stop ${patch.stopPrice} is below the entry stop; kept at ${revised.thesis.current.stopPrice}`,
+            message: `stop ${patch.stopPrice} would lower the active stop; kept at ${revised.thesis.current.stopPrice}`,
             data: { proposed: patch.stopPrice, kept: revised.thesis.current.stopPrice },
           });
         }

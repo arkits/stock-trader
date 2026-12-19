@@ -291,7 +291,7 @@ test("the review prompt user payload contains thesis, reviews, news, snapshot, p
   expect(payload.position).toMatchObject({ qty: 10, avgEntryPrice: 100 });
   expect(payload.market.spyDayPct).toBe(0.3);
   expect(payload.lessons.forSymbol).toMatchObject([{ lesson: "Do not chase gaps", outcome: "loss" }]);
-  for (const phrase of [/long only/i, /position size/i, /1% and 10%/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);
+  for (const phrase of [/long only/i, /position size/i, /configured distance limits/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);
 });
 
 test("the draft prompt carries the same guardrails and the candidate's news", async () => {
@@ -299,7 +299,7 @@ test("the draft prompt carries the same guardrails and the candidate's news", as
   s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false };
   await s.decide([s.candidate("NEW")]);
   const call = s.llm.calls[0]!;
-  for (const phrase of [/long only/i, /position size/i, /1% and 10%/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);
+  for (const phrase of [/long only/i, /position size/i, /configured distance limits/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);
   expect(call.system).toMatch(/different company/);
   expect(JSON.parse(call.user)).toMatchObject({ symbol: "NEW", company: "NEW Inc.", news: [{ id: 71, headline: "NEW approval" }], snapshot: { price: { last: 50 } } });
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { AlpacaError } from "../alpaca/types";
 import { reviseThesis } from "../thesis/store";
-import { clientOrderId, ensureStops } from "./executor";
+import { clientOrderId, ensureStops, executeDecision } from "./executor";
 import { OPEN, execSetup } from "./testing";
 
 const buy = (qty: number) => ({ ok: true as const, side: "buy" as const, qty, limitPrice: 100.2 });
@@ -83,6 +83,7 @@ test("exit: stop cancelled first, market sell, thesis closed with intent.closeRe
   const stopId = s.openStops()[0]!.id;
   s.fake.state.trades.XYZ = 108;
   s.clock.t = new Date("2026-12-08T16:00:00.000Z");
+  s.fake.state.clock.now = s.clock.t.toISOString();
   const result = await s.run(6, thesis, s.intent(thesis, "exit", { closeReason: "intraday_close" }), sell(50, true));
   expect(result).toEqual({ submitted: true, filledQty: 50 });
   expect(s.cancelled).toEqual([stopId]);
@@ -168,7 +169,7 @@ test("a broker rejection is logged as an error and does not throw; a server erro
   s.fake.state.failNext.submitOrder = new AlpacaError(403, "insufficient buying power");
   expect(await s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).toEqual({ submitted: false, filledQty: 0 });
   expect(s.events().map((e) => [e.type, e.level])).toEqual([["order.rejected", "error"]]);
-  expect(s.rows()).toEqual([]);
+  expect(s.rows()).toMatchObject([{ status: "rejected" }]);
 
   s.fake.state.failNext.submitOrder = new AlpacaError(500, "boom");
   await expect(s.run(6, thesis, s.intent(thesis, "enter"), buy(50))).rejects.toThrow("boom");
@@ -303,7 +304,7 @@ test("a submit that fails with nothing at the broker still throws", async () => 
   const thesis = s.watch();
   s.fake.state.failNext.submitOrder = new AlpacaError(0, "network error: timeout");
   await expect(s.run(5, thesis, s.intent(thesis, "enter"), buy(50))).rejects.toThrow("timeout");
-  expect(s.rows()).toEqual([]);
+  expect(s.rows()).toMatchObject([{ status: "submitting", alpacaOrderId: null }]);
 });
 
 test("a sub-dollar limit is sent with its four decimals", async () => {
@@ -320,4 +321,76 @@ test("an add averages the entry price over all the shares held", async () => {
   s.fake.state.trades.XYZ = 110;
   await s.run(6, thesis, s.intent(thesis, "add"), buy(20));
   expect(s.thesis(thesis.id)).toMatchObject({ qty: 50, entryPrice: 104 });
+});
+
+test("a timed-out add or sell restores the lifted stop and propagates the original error", async () => {
+  for (const action of ["add", "trim", "exit"] as const) {
+    const s = execSetup();
+    const t = await s.enter(10);
+    s.fake.state.failNext.submitOrder = new AlpacaError(503, "timeout");
+    await expect(s.run(6, t, s.intent(t, action), action === "add" ? buy(2) : sell(5, action === "exit"))).rejects.toThrow("timeout");
+    expect(s.openStops().map((o) => o.qty)).toEqual([10]);
+    expect(s.rows().find((o) => o.role === action)?.status).toBe("submitting");
+  }
+});
+
+test("a lost sell response followed by a delayed lookup closes the right thesis without a second sell", async () => {
+  const s = execSetup();
+  const t = await s.enter(10);
+  const submit = s.deps.trading.submitOrder;
+  s.deps.trading.submitOrder = async (req) => {
+    await submit(req);
+    throw new Error("response lost");
+  };
+  s.fake.state.failNext.getOrderByClientId = new AlpacaError(404, "not visible yet");
+  await expect(s.run(6, t, s.intent(t, "exit"), sell(10, true))).rejects.toThrow("response lost");
+  expect(s.thesis(t.id)).toMatchObject({ status: "closed", closeReason: "thesis_exit", exitPrice: 100 });
+  expect(s.submitted.map((o) => o.type)).toEqual(["limit", "stop", "market"]);
+});
+
+test("a pending cancellation blocks the next order and raises a coverage alert", async () => {
+  const s = execSetup();
+  const t = await s.enter(10);
+  const stop = s.openStops()[0]!;
+  s.deps.trading.cancelOrder = async () => { stop.status = "pending_cancel"; };
+  await expect(s.run(6, t, s.intent(t, "exit"), sell(10, true))).rejects.toThrow("Cancellation unresolved");
+  expect(s.submitted.map((o) => o.type)).toEqual(["limit", "stop"]);
+  expect(s.types()).toContain("stop.unverified");
+});
+
+test("a partial stop fill racing replacement reduces the new stop quantity", async () => {
+  const s = execSetup();
+  const t = await s.enter(10);
+  const stop = s.openStops()[0]!;
+  reviseThesis(s.db, t.id, { stopPrice: 97 }, 6, s.clock.t);
+  s.deps.trading.cancelOrder = async () => {
+    Object.assign(stop, { status: "canceled", filledQty: 3, filledAvgPrice: 96 });
+    s.fake.state.positions[0]!.qty = 7;
+  };
+  await ensureStops(s.deps, 6, OPEN);
+  expect(s.openStops().map((o) => o.qty)).toEqual([7]);
+  expect(s.thesis(t.id).qty).toBe(7);
+});
+
+test("an overdue cancellation that completes during recovery gets a fresh stop and no sale", async () => {
+  const s = execSetup();
+  const t = await s.enter(10);
+  const stop = s.openStops()[0]!;
+  s.deps.trading.cancelOrder = async () => { stop.status = "pending_cancel"; };
+  let polls = 0;
+  s.deps.sleep = async () => { if (++polls === 6) stop.status = "canceled"; };
+  await expect(s.run(6, t, s.intent(t, "exit"), sell(10, true))).rejects.toThrow("Cancellation unresolved");
+  expect(s.submitted.map((o) => o.type)).toEqual(["limit", "stop", "stop"]);
+  expect(s.openStops().map((o) => o.qty)).toEqual([10]);
+});
+
+test("an add crossing its cutoff during stop cancellation restores coverage without submitting", async () => {
+  const s = execSetup();
+  const thesis = await s.enter(10);
+  await executeDecision(s.deps, {
+    runId: 6, intent: s.intent(thesis, "add"), thesis, decision: buy(10), gate: OPEN,
+    canSubmit: () => s.cancelled.length === 0,
+  });
+  expect(s.submitted.map((o) => o.type)).toEqual(["limit", "stop", "stop"]);
+  expect(s.openStops().map((o) => o.qty)).toEqual([10]);
 });

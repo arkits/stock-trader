@@ -54,7 +54,7 @@ test("reviseThesis writes version 2 and leaves version 1 unchanged", () => {
   ]);
 });
 
-test("revising an active thesis to a lower stop clamps to entryStopPrice and reports stopClamped", () => {
+test("revising an active thesis to a lower stop clamps to the highest stop and reports stopClamped", () => {
   const { db, thesis } = make();
   markEntered(db, thesis.id, { price: 100, qty: 10, now: t0 });
   const lowered = reviseThesis(db, thesis.id, { stopPrice: 90 }, 2, t1);
@@ -63,9 +63,8 @@ test("revising an active thesis to a lower stop clamps to entryStopPrice and rep
   const raised = reviseThesis(db, thesis.id, { stopPrice: 97 }, 3, t1);
   expect(raised.thesis.current.stopPrice).toBe(97);
   expect(raised.stopClamped).toBe(false);
-  // A raised stop may come back down, but never under the stop the position was entered with.
-  expect(reviseThesis(db, thesis.id, { stopPrice: 96 }, 4, t1)).toMatchObject({ stopClamped: false, thesis: { current: { stopPrice: 96 } } });
-  expect(reviseThesis(db, thesis.id, { stopPrice: 94.99 }, 5, t1)).toMatchObject({ stopClamped: true, thesis: { current: { stopPrice: 95 } } });
+  expect(reviseThesis(db, thesis.id, { stopPrice: 96 }, 4, t1)).toMatchObject({ stopClamped: true, thesis: { current: { stopPrice: 97 } } });
+  expect(reviseThesis(db, thesis.id, { stopPrice: 94.99 }, 5, t1)).toMatchObject({ stopClamped: true, thesis: { current: { stopPrice: 97 } } });
 });
 
 test("revising a watching thesis may lower the stop", () => {

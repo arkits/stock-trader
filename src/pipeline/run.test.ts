@@ -88,8 +88,8 @@ test("first tick: news → triage → draft with enterNow → sized order → ac
   const s = setup();
   s.fake.state.news = [headline(1, "XYZ")];
   const outcome = await s.tick();
-  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active", qty: 50, entryPrice: 100, entryStopPrice: 96, current: { newsIds: [1] } });
-  expect(s.openStops("XYZ").map((o) => [o.qty, o.stopPrice])).toEqual([[50, 96]]);
+  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active", qty: 49, entryPrice: 100, entryStopPrice: 96, current: { newsIds: [1] } });
+  expect(s.openStops("XYZ").map((o) => [o.qty, o.stopPrice])).toEqual([[49, 96]]);
   expect(s.llm.calls.map((c) => c.purpose)).toEqual(["triage", "thesis.draft"]);
   expect(inOrder(s.types(1), ["run.started", "news.ingested", "triage.result", "thesis.created", "order.submitted", "order.filled", "run.finished"])).toBe(true);
   expect(outcome.status).toBe("ok");
@@ -127,7 +127,7 @@ test("a position up 1.5R gets its stop trailed by code, at the broker too, while
   expect(stop).toBeGreaterThanOrEqual(100);
   expect(stop).toBeLessThanOrEqual(110 * 0.99);
   expect(s.types(2)).toContain("stop.trailed");
-  expect(s.openStops("XYZ").map((o) => [o.qty, o.stopPrice])).toEqual([[50, stop]]);
+  expect(s.openStops("XYZ").map((o) => [o.qty, o.stopPrice])).toEqual([[49, stop]]);
   // A third run at the same price moves nothing.
   s.advance(15);
   await s.tick();
@@ -225,13 +225,13 @@ test("buys run in order of confidence and share one cash budget", async () => {
   for (const t of [low, high]) intents.push({ thesisId: t.id, symbol: t.symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
   await s.tick();
   const buys = s.fake.state.orders.filter((o) => o.side === "buy").map((o) => [o.symbol, o.qty]);
-  expect(buys).toEqual([["ABC", 50], ["XYZ", 9]]);
+  expect(buys).toEqual([["ABC", 49], ["XYZ", 10]]);
 });
 
 /** Two watched theses and a decider that buys both; `during` runs while the model is "thinking". */
-function twoBuys(during: (s: ReturnType<typeof setup>) => void) {
+function twoBuys(during: (s: ReturnType<typeof setup>) => void, sectors?: Record<string, string>) {
   const intents: Intent[] = [];
-  const s = setup({ deciderFor: () => ({ decide: async () => (during(s), intents) }) });
+  const s = setup({ sectors, deciderFor: () => ({ decide: async () => (during(s), intents) }) });
   for (const [symbol, confidence] of [["XYZ", 0.9], ["ABC", 0.7]] as const) {
     const t = createThesis(s.db, { symbol, fields: { ...TEST_FIELDS, confidence }, runId: 0, catalystPrice: 100, now: s.clock.t });
     intents.push({ thesisId: t.id, symbol, action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
@@ -374,7 +374,7 @@ test("through the runner: a failed run alerts once, and the next successful run 
   const realGetAccount = s.app.deps.trading.getAccount;
   let accountCalls = 0;
   s.app.deps.trading.getAccount = async () => {
-    if (++accountCalls === 2) throw new AlpacaError(503, "GET /v2/account → 503: unavailable");
+    if (++accountCalls === 3) throw new AlpacaError(503, "GET /v2/account → 503: unavailable");
     return realGetAccount();
   };
   await s.app.runner.poll();
@@ -389,7 +389,7 @@ test("through the runner: a failed run alerts once, and the next successful run 
   expect(s.alerts.filter((a) => a === "Recovered").length).toBe(1);
   expect(s.alerts.filter((a) => a === "Run failed").length).toBe(1);
   expect(s.fake.state.orders.map((o) => [o.type, o.status])).toEqual([["limit", "filled"], ["stop", "accepted"]]);
-  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active", qty: 50 });
+  expect(getOpenThesisBySymbol(s.db, "XYZ")).toMatchObject({ status: "active", qty: 49 });
 });
 
 test("an llm failure in one review yields status ok with llmFailures 1", async () => {
@@ -536,4 +536,102 @@ test("a stop-out keeps the symbol out for the whole next trading day too", async
   intents.push({ thesisId: again.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "go", source: "review", closeReason: null });
   await s.tick();
   expect(s.events().filter((e) => e.type === "risk.rejected").map((e) => (e.data as { rule: string }).rule)).toEqual(["cooldown"]);
+});
+
+test("a loss breach survives an intraday recovery and expires on a different session date", async () => {
+  const { s, bought, rules } = twoBuys(() => {});
+  s.fake.state.account.equity = 98_000;
+  await s.tick();
+  s.fake.state.account.equity = 100_000;
+  await s.tick();
+  expect(bought()).toEqual([]);
+  expect(rules().map((r) => r[1])).toEqual(Array(4).fill("daily_loss_limit"));
+  expect(getSetting(s.db, "loss_halted_on")).toBe(TEST_SESSION.date);
+  setSetting(s.db, "loss_halted_on", "2026-12-07");
+  await s.tick();
+  expect(bought()).toEqual(["XYZ", "ABC"]);
+});
+
+test("late model decisions cannot cross the entry cutoff, even if the run started in time", async () => {
+  const { s, bought, rules } = twoBuys((s) => s.advance(6));
+  s.advance(325); // 15:25 ET
+  await s.tick();
+  expect(bought()).toEqual([]);
+  expect(rules()).toEqual([["XYZ", "entry_cutoff"], ["ABC", "entry_cutoff"]]);
+});
+
+test("an unfilled buy releases its cash, sector, position and daily entry slots", async () => {
+  const { s, bought } = twoBuys(() => {}, { XYZ: "Tech", ABC: "Tech" });
+  saveRiskOverrides(s.db, { maxEntriesPerDay: 1, maxOpenPositions: 1, maxPositionsPerSector: 1 });
+  s.fake.state.account.cash = 5000;
+  const submit = s.fake.trading.submitOrder;
+  s.fake.trading.submitOrder = async (req) => {
+    s.fake.state.fillMode = req.symbol === "XYZ" ? "none" : "full";
+    return submit(req);
+  };
+  await s.tick();
+  expect(bought()).toEqual(["XYZ", "ABC"]);
+  expect(s.openStops("ABC")[0]?.qty).toBe(49);
+});
+
+test("partial buys retain only the filled cost and simulated buys still reserve capacity", async () => {
+  const { s } = twoBuys(() => {});
+  s.fake.state.account.cash = 5000;
+  s.fake.state.fillMode = { partial: 10 };
+  await s.tick();
+  expect(s.fake.state.orders.filter((o) => o.side === "buy").map((o) => o.qty)).toEqual([49, 39]);
+  const dry = twoBuys(() => {});
+  dry.s.app.deps.config.dryRun = true;
+  saveRiskOverrides(dry.s.db, { maxOpenPositions: 1 });
+  await dry.s.tick();
+  expect(dry.rules()).toEqual([["ABC", "max_open_positions"]]);
+});
+
+test("dry run outranks a disabled kill switch even for orphan cancellations", async () => {
+  const s = setup({ env: { DRY_RUN: "true" } });
+  setSetting(s.db, "trading_enabled", "false");
+  s.fake.state.fillMode = "none";
+  await s.fake.trading.submitOrder({ clientOrderId: "r0-t4-entry", symbol: "XYZ", side: "buy", type: "limit", qty: 5, limitPrice: 100, timeInForce: "day" });
+  await s.tick();
+  expect(s.types()).toContain("reconcile.cancel_skipped");
+  expect(await s.fake.trading.getOpenOrders()).toHaveLength(1);
+});
+
+test("review-only stop raises reach the broker immediately and use configured risk bounds", async () => {
+  const s = setup();
+  saveRiskOverrides(s.db, { minConfidence: 0.55, minStopPct: 0.02, maxStopPct: 0.12 });
+  s.fake.state.news = [headline(1, "XYZ")];
+  await s.tick();
+  const call = s.llm.calls.find((c) => c.purpose === "thesis.draft")!;
+  expect(JSON.parse(call.user).portfolio).toMatchObject({ minStopPct: 2, maxStopPct: 12, minConfidence: 0.55 });
+  expect(call.system).toContain("portfolio.minConfidence");
+  const revision = { stopPrice: 98, entryMaxPrice: null, targetPrice: null, confidence: null, invalidation: null, rationale: null, horizon: null, reviewBy: null };
+  s.answers.reviews.XYZ = { ...keep, verdict: "revise", revision };
+  await s.tick();
+  expect(s.types(2)).not.toContain("stop.trailed");
+  expect(s.openStops("XYZ").map((o) => o.stopPrice)).toEqual([98]);
+});
+
+test("a 30-session watch expires even when created months ago", async () => {
+  const s = setup();
+  saveRiskOverrides(s.db, { watchTtlTradingDays: 30 });
+  s.fake.state.calendar = dailyHistory(45).map((b) => ({
+    date: b.t.slice(0, 10), open: b.t.replace("05:00", "14:30"), close: b.t.replace("05:00", "21:00"),
+  })).filter((d) => ![0, 6].includes(new Date(d.open).getUTCDay()));
+  const t = createThesis(s.db, { symbol: "XYZ", fields: TEST_FIELDS, runId: 0, catalystPrice: 100, now: new Date("2026-08-01") });
+  await s.tick();
+  expect(getThesis(s.db, t.id)?.closeReason).toBe("expired");
+});
+
+test("a fresh account breach between two buys latches the halt before the second submission", async () => {
+  const { s, bought, rules } = twoBuys(() => {});
+  const submit = s.fake.trading.submitOrder;
+  s.fake.trading.submitOrder = async (req) => {
+    if (req.side === "buy") s.fake.state.account.equity = 97_900;
+    return submit(req);
+  };
+  await s.tick();
+  expect(bought()).toEqual(["XYZ"]);
+  expect(rules()).toEqual([["ABC", "daily_loss_limit"]]);
+  expect(getSetting(s.db, "loss_halted_on")).toBe(TEST_SESSION.date);
 });

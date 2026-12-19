@@ -78,7 +78,7 @@ export function createThesis(
 
 /**
  * Writes a new version with `patch` applied; earlier versions are never edited.
- * On an active thesis the stop cannot go below the stop the position was entered with: it is clamped and reported.
+ * On an active thesis a raised stop cannot be lowered: it is clamped and reported.
  */
 export function reviseThesis(
   db: Db,
@@ -95,8 +95,9 @@ export function reviseThesis(
     if (value !== undefined && value !== null) (next as Record<string, unknown>)[key] = value;
   }
   let stopClamped = false;
-  if (thesis.status === "active" && thesis.entryStopPrice !== null && next.stopPrice < thesis.entryStopPrice) {
-    next.stopPrice = thesis.entryStopPrice;
+  const floor = Math.max(thesis.current.stopPrice, thesis.entryStopPrice ?? 0);
+  if (thesis.status === "active" && next.stopPrice < floor) {
+    next.stopPrice = floor;
     stopClamped = true;
   }
 

@@ -46,6 +46,8 @@ export type Portfolio = {
   maxOpenPositions: number;
   maxPositionPct: number;
   maxAdds: number;
+  minStopPct: number;
+  maxStopPct: number;
   minConfidence: number;
   minRewardRisk: number;
 };

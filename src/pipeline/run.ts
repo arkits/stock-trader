@@ -22,7 +22,7 @@ import { type LivePrice, livePrice } from "./live-price";
 import { ingestNews } from "./news";
 import { dailySummary } from "./postclose";
 import { reconcile } from "./reconcile";
-import { executeIntents } from "./trade";
+import { checkDailyLoss, executeIntents } from "./trade";
 import { buildSnapshots } from "./signals";
 import { createUniverse } from "./universe";
 import { type SectorSource, loadSectors, refreshSectors } from "../sectors";
@@ -59,8 +59,8 @@ const POSTMORTEM_LOOKBACK_DAYS = 7;
 
 /** Kill switch and dry run win over everything: under either, not even a stop order is sent. */
 function tradeGate(deps: AppDeps, canTrade: boolean, marketOpen: boolean): TradeGate {
-  if (getSetting(deps.db, "trading_enabled") === "false") return { allowed: false, reason: "kill_switch" };
   if (deps.config.dryRun) return { allowed: false, reason: "dry_run" };
+  if (getSetting(deps.db, "trading_enabled") === "false") return { allowed: false, reason: "kill_switch" };
   if (!canTrade || !marketOpen) return { allowed: false, reason: "run_no_trade" };
   return { allowed: true };
 }
@@ -84,21 +84,18 @@ export function createRunHandler(deps: AppDeps): RunHandler {
 
     // 1. Preflight.
     const [clock, account] = await Promise.all([deps.trading.getClock(), deps.trading.getAccount()]);
-    const gate = tradeGate(deps, slot.canTrade, clock.isOpen);
+    const date = session?.date ?? etDate(now);
+    const inSession = () => {
+      const at = deps.now().getTime();
+      return clock.isOpen && session !== null && at >= Date.parse(session.open) && at < Date.parse(session.close);
+    };
+    const currentGate = () => tradeGate(deps, slot.canTrade, inSession());
+    const gate = currentGate();
     log.emit({
       type: "run.preflight", message: gate.allowed ? "trading allowed" : `no orders this run: ${gate.reason}`,
       data: { gate, marketOpen: clock.isOpen, equity: account.equity, cash: account.cash, lastEquity: account.lastEquity },
     });
-    const lossFloor = account.lastEquity * (1 - risk.dailyLossLimitPct);
-    if (account.equity <= lossFloor) {
-      const day = session?.date ?? etDate(now);
-      if (getSetting(db, "loss_limit_alerted_on") !== day) {
-        setSetting(db, "loss_limit_alerted_on", day);
-        const message = `Equity $${account.equity.toFixed(2)} is ${((1 - account.equity / account.lastEquity) * 100).toFixed(2)}% under the previous close. No new entries today; exits still run.`;
-        log.emit({ type: "risk.daily_loss_limit", level: "warn", message, data: { equity: account.equity, lastEquity: account.lastEquity } });
-        await deps.alerts.send("Daily loss limit hit", message, 8);
-      }
-    }
+    if (inSession()) await checkDailyLoss(exec, date, account, risk);
 
     // 2. Reconcile with the broker.
     await reconcile(exec, runId, gate);
@@ -136,7 +133,9 @@ export function createRunHandler(deps: AppDeps): RunHandler {
         : await discover({ db, llm: deps.llm, log, marketData: deps.marketData, config, now: deps.now }, { runId, newItems, session, market, companyOf, tradable });
 
     // 6. Decide.
-    const calendar = await deps.trading.getCalendar(etDate(new Date(now.getTime() - 14 * DAY_MS)), etDate(now));
+    // Cover the longest allowed cooldown (30 sessions), including followers, and the full age of older theses.
+    const firstDay = Math.min(now.getTime() - 90 * DAY_MS, ...openTheses.map((t) => Date.parse(t.createdAt)));
+    const calendar = await deps.trading.getCalendar(etDate(new Date(firstDay)), etDate(now));
     const tradingDaysSince = (iso: string) => tradingDaysBetween(calendar, iso, now.toISOString());
     const positions = await deps.trading.getPositions();
     const investedNow = positions.reduce((sum, p) => sum + p.marketValue, 0);
@@ -151,6 +150,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       maxPositionPct: risk.maxPositionPct * 100,
       maxAdds: risk.maxAdds,
       minConfidence: risk.minConfidence,
+      minStopPct: risk.minStopPct * 100, maxStopPct: risk.maxStopPct * 100,
       minRewardRisk: risk.minRewardRisk,
     };
     const ctx: RunContext = {
@@ -161,15 +161,13 @@ export function createRunHandler(deps: AppDeps): RunHandler {
 
     // 6b. Trailing stops: code locks in gains on held positions whatever the model said. Only while the market is open,
     // so a thin pre-market print never moves a stop. The broker orders follow in ensureStops after execution.
-    let trailed = 0;
-    if (clock.isOpen) {
+    if (inSession()) {
       const exiting = new Set(intents.filter((i) => i.action === "exit").map((i) => i.thesisId));
       for (const thesis of listOpenTheses(db)) {
         if (exiting.has(thesis.id)) continue;
         const trail = trailingStop(thesis, snapshots[thesis.symbol], risk);
         if (!trail) continue;
         reviseThesis(db, thesis.id, { stopPrice: trail.stopPrice }, runId, now);
-        trailed++;
         log.emit({
           type: "stop.trailed", symbol: thesis.symbol, thesisId: thesis.id,
           message: `stop raised ${thesis.current.stopPrice} → ${trail.stopPrice} (${trail.rule}: ${trail.detail})`,
@@ -188,7 +186,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     const currentPriceOf = async (symbol: string): Promise<LivePrice | null> => {
       try {
         // No order can go out when the gate is closed, so there is nothing to wait for.
-        const retries = tradeGate(deps, slot.canTrade, clock.isOpen).allowed ? PRICE_RETRIES : 0;
+        const retries = currentGate().allowed ? PRICE_RETRIES : 0;
         for (let attempt = 0; ; attempt++) {
           const evidence = await deps.marketData.getPriceEvidence(symbol);
           if (!evidence.trade && !evidence.quote) return null;
@@ -203,22 +201,23 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     };
     const trade = {
       runId, regime: market.regime, decisionPriceOf, priceOf: currentPriceOf, sectorOf, tradingDaysSince,
-      minutesToClose: session ? (new Date(session.close).getTime() - now.getTime()) / 60_000 : null,
+      date, inSession, minutesToClose: () => session ? (Date.parse(session.close) - deps.now().getTime()) / 60_000 : null,
       sessionOpen: session?.open ?? now.toISOString(),
     };
-    const { filledBuys } = await executeIntents(exec, { ...trade, intents, account, positions, risk, gate: () => tradeGate(deps, slot.canTrade, clock.isOpen) });
-    if (trailed > 0) await ensureStops(exec, runId, tradeGate(deps, slot.canTrade, clock.isOpen));
+    const { filledBuys } = await executeIntents(exec, { ...trade, intents, account, positions, risk, gate: currentGate });
+    await ensureStops(exec, runId, currentGate());
 
     // 7b. The accounts that follow this one. Each has its own database, limits and switch, and cannot fail this run.
     for (const mirror of deps.mirrors) {
       await runMirror(
         { mirror, mainDb: db, mainLog: log, now: deps.now, sleep: deps.sleep, forceDryRun: config.dryRun },
-        { ...trade, intents, filledBuys, canTrade: slot.canTrade && clock.isOpen, date: session?.date ?? etDate(now), spyPrice: market.spyPrice, postclose: slot.kind === "postclose" }
+        { ...trade, intents, filledBuys, canTrade: slot.canTrade && clock.isOpen, spyPrice: market.spyPrice, postclose: slot.kind === "postclose" }
       );
     }
 
     // 8. Wrap-up.
     const [endAccount, endPositions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
+    if (inSession()) await checkDailyLoss(exec, date, endAccount, risk);
     const invested = endPositions.reduce((sum, p) => sum + p.marketValue, 0);
     db.insert(equitySnapshots)
       .values({ runId, ts: now.toISOString(), equity: endAccount.equity, cash: endAccount.cash, invested, spyPrice: market.spyPrice })

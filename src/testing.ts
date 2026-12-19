@@ -50,7 +50,7 @@ export const TEST_FIELDS: ThesisFields = {
 /** A portfolio block for decider tests: an empty account with the default limits. */
 export const TEST_PORTFOLIO: Portfolio = {
   equity: 100_000, cash: 100_000, investedPct: 0, targetInvestedPct: 60, regime: "risk_on", openPositions: 0, maxOpenPositions: 8,
-  maxPositionPct: 5, maxAdds: 1, minConfidence: 0.6, minRewardRisk: 1.5,
+  maxPositionPct: 5, minStopPct: 1, maxStopPct: 10, maxAdds: 1, minConfidence: 0.6, minRewardRisk: 1.5,
 };
 
 /**

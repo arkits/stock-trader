@@ -1,13 +1,25 @@
 import { and, eq, gt, gte } from "drizzle-orm";
 import type { Account, Position } from "../alpaca/types";
 import { orders, theses } from "../db/schema";
+import { getSetting, setSetting } from "../db/settings";
 import type { Intent } from "../decider/types";
-import { type ExecDeps, type TradeGate, executeDecision } from "../execution/executor";
-import { evaluate } from "../risk/engine";
+import { type ExecDeps, type TradeGate, clientOrderId, executeDecision } from "../execution/executor";
+import { atDailyLimit, evaluate } from "../risk/engine";
 import type { RiskSettings } from "../risk/settings";
 import { getThesis } from "../thesis/store";
 import type { LivePrice } from "./live-price";
 import type { Regime } from "./signals";
+
+/** Once breached during a regular session, a recovery cannot reopen buying until the next ET date. */
+export async function checkDailyLoss(deps: ExecDeps, date: string, account: Account, risk: RiskSettings): Promise<boolean> {
+  if (getSetting(deps.db, "loss_halted_on") === date) return true;
+  if (!atDailyLimit(account, risk)) return false;
+  setSetting(deps.db, "loss_halted_on", date);
+  const message = `Equity $${account.equity.toFixed(2)} reached the daily loss limit from $${account.lastEquity.toFixed(2)}. No entries or adds today. Exits still run.`;
+  deps.log.emit({ type: "risk.daily_loss_limit", level: "warn", message, data: { equity: account.equity, lastEquity: account.lastEquity } });
+  await deps.alerts.send("Daily loss limit hit", message, 8);
+  return true;
+}
 
 /** What is the same for every account in a run. */
 export type TradeContext = {
@@ -18,7 +30,9 @@ export type TradeContext = {
   priceOf: (symbol: string) => Promise<LivePrice | null>;
   sectorOf: (symbol: string) => string | null;
   tradingDaysSince: (iso: string) => number;
-  minutesToClose: number | null;
+  date: string;
+  inSession: () => boolean;
+  minutesToClose: () => number | null;
   sessionOpen: string;
 };
 
@@ -68,10 +82,11 @@ export async function executeIntents(
     }
     const isBuy = intent.action === "enter" || intent.action === "add";
     const live = isBuy ? await a.priceOf(intent.symbol) : null;
+    const dailyLossHalted = isBuy && a.inSession() && await checkDailyLoss(deps, a.date, account, risk);
     const decision = evaluate({
       intent, thesis, price: live?.price ?? null, stalePrice: live?.stale ?? null, decisionPrice: a.decisionPriceOf(intent.symbol), account,
       positions: [...positions, ...approvedEntries], committedCash, entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol),
-      minutesToClose: a.minutesToClose, settings: risk, regime: a.regime, sector: sectorFor(intent.symbol),
+      dailyLossHalted, minutesToClose: a.minutesToClose(), settings: risk, regime: a.regime, sector: sectorFor(intent.symbol),
     });
     if (!decision.ok) {
       log.emit({
@@ -85,20 +100,27 @@ export async function executeIntents(
       message: `${intent.action} ${decision.qty} ${intent.symbol}${decision.side === "buy" ? ` limit ${decision.limitPrice}` : ""}`,
       data: { ...decision, action: intent.action, source: intent.source, reason: intent.reason },
     });
-    if (decision.side === "buy") {
-      // Reserve before sending: the account figures above are from the start of the run.
-      committedCash += decision.qty * decision.limitPrice;
-      const name = sectorOf(intent.symbol);
-      if (name !== null) committedBySector.set(name, (committedBySector.get(name) ?? 0) + decision.qty * decision.limitPrice);
-      if (intent.action === "enter") {
-        entriesToday++;
-        approvedEntries.push({ symbol: intent.symbol, qty: decision.qty, avgEntryPrice: decision.limitPrice, marketValue: 0, currentPrice: decision.limitPrice, unrealizedPlPct: 0 });
-      }
+    const gate = a.gate();
+    const canSubmit = () => a.gate().allowed && (decision.side === "sell" || (a.minutesToClose() ?? -1) >= risk.entryCutoffMinutes);
+    const { filledQty } = await executeDecision(deps, { runId, intent, thesis, decision, gate, canSubmit });
+    if (decision.side !== "buy") return;
+    // Execution is serial. Only settled fills consume capacity, except when simulating a blocked run.
+    // An unresolved cancellation throws and stops the batch before any capacity can be reused.
+    const qty = gate.allowed ? filledQty : decision.qty;
+    if (!qty) return;
+    let price = decision.limitPrice;
+    if (filledQty > 0) {
+      filledBuys.push(intent);
+      const id = clientOrderId(runId, thesis.id, intent.action === "enter" ? "entry" : "add");
+      price = db.select().from(orders).where(eq(orders.clientOrderId, id)).get()?.filledAvgPrice ?? price;
     }
-    // The gate is read again for every order: the model calls before this can take minutes, and the kill switch must
-    // stop a run that is already under way, not only the next one.
-    const { filledQty } = await executeDecision(deps, { runId, intent, thesis, decision, gate: a.gate() });
-    if (isBuy && filledQty > 0) filledBuys.push(intent);
+    committedCash += qty * price;
+    const name = sectorOf(intent.symbol);
+    if (name !== null) committedBySector.set(name, (committedBySector.get(name) ?? 0) + qty * price);
+    if (intent.action === "enter") {
+      entriesToday++;
+      approvedEntries.push({ symbol: intent.symbol, qty, avgEntryPrice: price, marketValue: 0, currentPrice: price, unrealizedPlPct: 0 });
+    }
   };
 
   const sells = a.intents.filter((i) => i.action === "exit" || i.action === "trim");
@@ -107,8 +129,25 @@ export async function executeIntents(
     .map((intent) => ({ intent, confidence: getThesis(db, intent.thesisId)?.current.confidence ?? 0 }))
     .sort((x, y) => y.confidence - x.confidence)
     .map((b) => b.intent);
-  for (const intent of sells) await handle(intent);
-  if (sells.length && buys.length) [account, positions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
-  for (const intent of buys) await handle(intent);
+  // A failed exit must not strand unrelated exits, or let new buys run on uncertain balances.
+  const errors: unknown[] = [];
+  for (const intent of sells) {
+    try {
+      await handle(intent);
+    } catch (err) {
+      errors.push(err);
+      log.emit({ type: "order.failed", level: "error", symbol: intent.symbol, thesisId: intent.thesisId, message: String(err), error: err });
+    }
+  }
+  if (errors.length) throw errors[0];
+  if (buys.length) [account, positions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
+  for (const [index, intent] of buys.entries()) {
+    if (index > 0 && a.gate().allowed) {
+      // Refresh the loss check without counting the earlier fills twice against the batch's cash budget.
+      const latest = await deps.trading.getAccount();
+      account = { ...latest, cash: Math.min(account.cash, latest.cash + committedCash) };
+    }
+    await handle(intent);
+  }
   return { filledBuys };
 }

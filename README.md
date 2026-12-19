@@ -41,7 +41,7 @@ The model proposes; code decides. Regardless of what the model answers:
 
 - Long only, whole shares. The main account is paper only (any other Alpaca URL is refused at start-up).
 - Position size comes from the risk limits, never from the model.
-- A stop must be 1–10% below the entry, and on a held position it can be raised but never lowered below the stop it was entered with.
+- A stop must be 1–10% below the entry, and on a held position it can only move up.
 - Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested (30% while SPY is below its 200-day average), 4 entries per day, 1 add per thesis, no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out, an entry's target at least 1.5 times as far above the price as its stop is below it, and at most 3 positions or 35% of equity in one sector.
 - Sectors come from Nasdaq's stock screener file (sector and industry for every US listing, one request, no key), downloaded once a day into the `symbol_sectors` table. If the download fails, the last good copy stays in use and a `sectors.refresh_failed` warning is logged. A symbol with no known sector is not capped.
 - Before drafting a thesis, the model must write the strongest case against the trade (`bearCase`), and pass if that case wins.
@@ -95,6 +95,14 @@ Known limits:
 - If a position disappears from the main account by hand, the follower keeps its shares and stop and alerts you daily.
 - Dividends, fees and stock splits are not reflected in a follower's figures. After a split, check the position by hand.
 - Setting `MODE=off` or removing an account stops all management of it. Close its positions first.
+
+### Order recovery and risk limits
+
+The bot records a client order ID before submission. It checks unresolved submissions against the broker, waits for cancellations to settle, and checks the shares still held before restoring protection. A broker outage can prevent recovery. A `stop.unverified` or `stop.rejected` alert needs an immediate check of positions and open orders.
+
+Sizing uses the highest permitted fill price. A daily loss breach observed during regular hours blocks entries and adds for that account through the rest of the Eastern trading date, even if equity recovers. Exits and protective stops remain available. Post-mortems use recorded fills including trims and adds, before fees. Missing fill timestamps fall back to the time the bot observed the fill.
+
+See [historical replay and model scheduling](docs/replay-and-review-experiments.md) for the paper account comparison and proposed experiments.
 
 ## Development
 

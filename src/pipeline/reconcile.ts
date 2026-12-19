@@ -33,6 +33,11 @@ export async function reconcile(deps: ExecDeps, runId: number, gate: TradeGate):
       if (!(err instanceof AlpacaError) || err.status !== 404) throw err;
       broker = null;
     }
+    if (!broker && !row.alpacaOrderId) {
+      // A timed-out submission can become visible by client ID after the first lookup.
+      await (deps.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(1000);
+      broker = await trading.getOrderByClientId(row.clientOrderId);
+    }
     if (!broker) {
       db.update(orders).set({ status: "missing" }).where(eq(orders.id, row.id)).run();
       log.emit({ type: "reconcile.order_missing", level: "warn", symbol: row.symbol, thesisId: row.thesisId, message: `the broker does not know order ${row.clientOrderId}` });

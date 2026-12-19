@@ -1,6 +1,6 @@
-import { and, asc, desc, gte, isNotNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNotNull, lte } from "drizzle-orm";
 import type { Db } from "../db";
-import { equitySnapshots } from "../db/schema";
+import { equitySnapshots, orders } from "../db/schema";
 import { type PostmortemResult, postmortemPrompt } from "../decider/prompts";
 import { PostmortemSchema } from "../decider/schemas";
 import { mapPool } from "../lib/pool";
@@ -33,8 +33,14 @@ function spyNear(db: Db, iso: string): number | null {
   return nearest && gap(nearest) <= MAX_SNAPSHOT_GAP_MS ? nearest.spyPrice : null;
 }
 
+function fillsFor(db: Db, id: number) {
+  return db.select({
+    role: orders.role, side: orders.side, qty: orders.filledQty, price: orders.filledAvgPrice, at: orders.filledAt,
+  }).from(orders).where(and(eq(orders.thesisId, id), gt(orders.filledQty, 0))).orderBy(asc(orders.id)).all();
+}
+
 /** The measured result of a closed thesis. The model explains it; it never computes it. */
-export function measure(db: Db, thesis: Thesis): PostmortemResult {
+export function measure(db: Db, thesis: Thesis, fills = fillsFor(db, thesis.id)): PostmortemResult {
   if (thesis.entryPrice === null || thesis.enteredAt === null) {
     return { outcome: "not_entered", returnPct: null, vsSpyPct: null, holdingDays: null };
   }
@@ -43,7 +49,23 @@ export function measure(db: Db, thesis: Thesis): PostmortemResult {
   // A position closed outside the bot has no exit price on record, so its return is unknown.
   if (thesis.exitPrice === null || thesis.entryPrice <= 0) return { outcome: "unknown", returnPct: null, vsSpyPct: null, holdingDays };
 
-  const returnPct = round(((thesis.exitPrice - thesis.entryPrice) / thesis.entryPrice) * 100);
+  // Gross return on all dollars deployed, including adds, trims and partially filled orders.
+  // Preserve the entry/exit calculation for legacy theses without any order records.
+  let cost = 0;
+  let proceeds = 0;
+  let balance = 0;
+  for (const fill of fills) {
+    if (fill.price === null || fill.price <= 0) return { outcome: "unknown", returnPct: null, vsSpyPct: null, holdingDays };
+    if (fill.side === "buy") {
+      balance += fill.qty;
+      cost += fill.qty * fill.price;
+    } else {
+      balance -= fill.qty;
+      proceeds += fill.qty * fill.price;
+    }
+  }
+  if (balance !== 0) return { outcome: "unknown", returnPct: null, vsSpyPct: null, holdingDays };
+  const returnPct = round(((cost ? proceeds / cost : thesis.exitPrice / thesis.entryPrice) - 1) * 100);
   const spyIn = spyNear(db, thesis.enteredAt);
   const spyOut = spyNear(db, closedAt);
   const vsSpyPct = spyIn !== null && spyOut !== null && spyIn > 0 ? round(returnPct - (spyOut / spyIn - 1) * 100) : null;
@@ -59,9 +81,10 @@ export async function writePostmortems(deps: { db: Db; llm: Llm; log: EventLog; 
   const { db, llm, log } = deps;
   const written = await mapPool(closedWithoutLesson(db, sinceIso), CONCURRENCY, async (thesis) => {
     const { symbol, id: thesisId } = thesis;
-    const result = measure(db, thesis);
+    const fills = fillsFor(db, thesis.id);
+    const result = measure(db, thesis, fills);
     const prompt = postmortemPrompt({
-      now: deps.now(), thesis, versions: thesis.currentVersion, reviews: lastReviews(db, thesisId, REVIEWS_IN_PROMPT), result,
+      now: deps.now(), thesis, fills, versions: thesis.currentVersion, reviews: lastReviews(db, thesisId, REVIEWS_IN_PROMPT), result,
     });
     let answer;
     try {
