@@ -38,8 +38,11 @@ export function createTradingClient(cfg: Config["alpaca"], fetchFn: typeof fetch
 
   return {
     async getAccount(): Promise<Account> {
-      const a = await http<{ equity: string; last_equity: string; cash: string; trading_blocked: boolean }>(base, "/v2/account");
-      return { equity: num(a.equity), lastEquity: num(a.last_equity), cash: num(a.cash), tradingBlocked: Boolean(a.trading_blocked) };
+      const a = await http<{ equity: string; last_equity: string; cash: string; trading_blocked: boolean; account_blocked?: boolean; non_marginable_buying_power?: string }>(base, "/v2/account");
+      return {
+        equity: num(a.equity), lastEquity: num(a.last_equity), cash: num(a.cash), tradingBlocked: Boolean(a.trading_blocked || a.account_blocked),
+        ...(a.non_marginable_buying_power == null ? {} : { nonMarginBuyingPower: num(a.non_marginable_buying_power) }),
+      };
     },
 
     async getPositions(): Promise<Position[]> {

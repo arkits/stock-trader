@@ -2,9 +2,10 @@
 set -euo pipefail
 
 # Push the variables in .env to the Dokku app's config.
-# Usage: ./deploy-env-to-dokku.sh [--no-restart] [--live] [APP_NAME]
+# Usage: ./deploy-env-to-dokku.sh [--no-restart] [--live] [--real-money] [APP_NAME]
 #   APP_NAME defaults to "stock-trader". ENV_FILE overrides the file (default .env).
 #   --live is required to push DRY_RUN=false, the setting that makes the bot send orders.
+#   --real-money is required to push MIRROR_<ID>_MODE=on, which lets a second account (real money, usually) trade.
 #
 # The values travel over the ssh connection's stdin and are never written to a file on the server.
 # There they become arguments of `dokku config:set`, so while that one command runs they are visible
@@ -14,11 +15,13 @@ SSH_TARGET="${SSH_TARGET:-arkits@agnee}"
 ENV_FILE="${ENV_FILE:-.env}"
 RESTART=1
 LIVE=0
+REAL_MONEY=0
 APP_NAME="stock-trader"
 for arg in "$@"; do
   case "$arg" in
     --no-restart) RESTART=0 ;;
     --live) LIVE=1 ;;
+    --real-money) REAL_MONEY=1 ;;
     -*) echo "Error: unknown option $arg." >&2; exit 1 ;;
     *) APP_NAME="$arg" ;;
   esac
@@ -71,6 +74,11 @@ while IFS= read -r raw || [[ -n "$raw" ]]; do
   if [[ "$name" == "DRY_RUN" && "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" == "false" && $LIVE -eq 0 ]]; then
     echo "Error: $ENV_FILE sets DRY_RUN=false, which makes the bot send orders. Nothing was sent." >&2
     echo "Set DRY_RUN=true for a dry run, or pass --live to push it as it is." >&2
+    exit 1
+  fi
+  if [[ "$name" == MIRROR_*_MODE && "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" == "on" && $REAL_MONEY -eq 0 ]]; then
+    echo "Error: $ENV_FILE sets $name=on, which lets that account trade. Nothing was sent." >&2
+    echo "Set it to off or dry-run, or pass --real-money to push it as it is." >&2
     exit 1
   fi
   lines+=("$name=$value")

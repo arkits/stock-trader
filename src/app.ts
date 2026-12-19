@@ -8,6 +8,7 @@ import { openDb } from "./db";
 import { createPipelineDecider } from "./decider/pipeline-decider";
 import { createLlm } from "./llm";
 import { type AppDeps, createRunHandler } from "./pipeline/run";
+import { createMirrors } from "./mirror/account";
 import { createRunner } from "./scheduler/runner";
 import { createNasdaqSectorSource } from "./sectors";
 
@@ -19,6 +20,7 @@ export function createApp(config: Config, overrides: Partial<AppDeps> = {}): App
   const db = overrides.db ?? openDb(join(config.dataDir, "trader.db"));
   const now = overrides.now ?? (() => new Date());
   const llm = overrides.llm ?? createLlm({ config, db, now });
+  const alerts = overrides.alerts ?? createAlerts(config.gotify);
   const deps: AppDeps = {
     config,
     db,
@@ -26,7 +28,8 @@ export function createApp(config: Config, overrides: Partial<AppDeps> = {}): App
     marketData: overrides.marketData ?? createMarketDataClient(config.alpaca, fetch, now),
     news: overrides.news ?? createNewsClient(config.alpaca),
     llm,
-    alerts: overrides.alerts ?? createAlerts(config.gotify),
+    alerts,
+    mirrors: overrides.mirrors ?? createMirrors(config, alerts, now),
     sectors: overrides.sectors ?? createNasdaqSectorSource(),
     deciderFor: overrides.deciderFor ?? ((log) => createPipelineDecider({ db, llm, log })),
     now,

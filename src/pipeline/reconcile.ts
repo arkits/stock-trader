@@ -10,7 +10,7 @@ const DAY_MS = 86_400_000;
 const ADOPT_STOP_PCT = 0.08;
 const ADOPT_TARGET_PCT = 0.1;
 /** The shape of every client order id the bot makes (see `clientOrderId`); anything else was placed by a person. */
-const BOT_ORDER_ID = /^r\d+-t\d+-/;
+export const BOT_ORDER_ID = /^r\d+-t\d+-/;
 
 /**
  * Makes the bot's records agree with the broker before anything is decided:

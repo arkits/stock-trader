@@ -79,3 +79,30 @@ test("missing Alpaca keys is an error naming the variable", () => {
 test("RISK_* variables no longer reach the config: the limits live in the database", () => {
   expect("risk" in loadConfig({ ...base, RISK_MAX_OPEN_POSITIONS: "3" })).toBe(false);
 });
+
+const mirror = {
+  MIRROR_ACCOUNTS: "live", MIRROR_LIVE_KEY_ID: "k2", MIRROR_LIVE_SECRET_KEY: "s2", MIRROR_LIVE_BASE_URL: "https://api.alpaca.markets/",
+  MIRROR_LIVE_ALLOCATION_USD: "2000",
+};
+
+test("no second account by default, and none when its mode is missing or off", () => {
+  expect(loadConfig(base).mirrors).toEqual([]);
+  expect(loadConfig({ ...base, ...mirror }).mirrors).toEqual([]);
+  expect(loadConfig({ ...base, MIRROR_ACCOUNTS: "live", MIRROR_LIVE_MODE: "off" }).mirrors).toEqual([]);
+});
+
+test("a second account may use the live URL; turning it on needs a dashboard password", () => {
+  const [m] = loadConfig({ ...base, ...mirror, MIRROR_LIVE_MODE: "dry-run" }).mirrors;
+  expect(m).toEqual({ id: "live", mode: "dry-run", allocationUsd: 2000, alpaca: { keyId: "k2", secretKey: "s2", baseUrl: "https://api.alpaca.markets" } });
+  expect(() => loadConfig({ ...base, ...mirror, MIRROR_LIVE_MODE: "on" })).toThrow(/DASHBOARD_PASSWORD/);
+  expect(loadConfig({ ...base, ...mirror, MIRROR_LIVE_MODE: "on", DASHBOARD_PASSWORD: "p" }).mirrors[0]!.mode).toBe("on");
+});
+
+test("an unclear second account stops the start-up", () => {
+  const dry = { ...base, ...mirror, MIRROR_LIVE_MODE: "dry-run" };
+  expect(() => loadConfig({ ...dry, MIRROR_LIVE_MODE: "true" })).toThrow(/MIRROR_LIVE_MODE/);
+  expect(() => loadConfig({ ...dry, MIRROR_LIVE_ALLOCATION_USD: "" })).toThrow(/ALLOCATION/);
+  expect(() => loadConfig({ ...dry, MIRROR_LIVE_ALLOCATION_USD: "-5" })).toThrow(/ALLOCATION/);
+  expect(() => loadConfig({ ...dry, MIRROR_LIVE_BASE_URL: "https://example.com" })).toThrow(/BASE_URL/);
+  expect(() => loadConfig({ ...dry, MIRROR_LIVE_KEY_ID: base.APCA_API_KEY_ID })).toThrow(/already used/);
+});

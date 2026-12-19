@@ -4,6 +4,7 @@ import { createEventLog } from "../../log/events";
 import {
   RISK_DEFAULTS, RISK_LIMITS, type RiskSettings, RiskSettingsError, getRisk, readRiskOverrides, saveRiskOverrides,
 } from "../../risk/settings";
+import { accountInput, accountOf } from "../account";
 import { publicProcedure, router } from "../trpc";
 
 const RiskOverridesInput = z.object(
@@ -32,10 +33,10 @@ export const configRouter = router({
   }),
 
   /** The risk limits in force, the code defaults they fall back to, what the owner saved, and each field's allowed range. */
-  risk: publicProcedure.query(({ ctx }) => ({
-    values: getRisk(ctx.deps.db),
+  risk: publicProcedure.input(z.object(accountInput).optional()).query(({ ctx, input }) => ({
+    values: getRisk(accountOf(ctx, input?.account).db),
     defaults: RISK_DEFAULTS,
-    overrides: readRiskOverrides(ctx.deps.db),
+    overrides: readRiskOverrides(accountOf(ctx, input?.account).db),
     limits: RISK_LIMITS,
   })),
 
@@ -43,8 +44,8 @@ export const configRouter = router({
    * Replaces the saved risk overrides; a field left out follows its code default. Applies from the next run.
    * Invalid values are refused whole with BAD_REQUEST.
    */
-  setRisk: publicProcedure.input(z.object({ overrides: RiskOverridesInput })).mutation(({ ctx, input }) => {
-    const { db } = ctx.deps;
+  setRisk: publicProcedure.input(z.object({ ...accountInput, overrides: RiskOverridesInput })).mutation(({ ctx, input }) => {
+    const { db, mirror } = accountOf(ctx, input.account);
     const before = getRisk(db);
     let overrides;
     try {
@@ -58,7 +59,7 @@ export const configRouter = router({
       (Object.keys(after) as (keyof RiskSettings)[]).filter((k) => after[k] !== before[k]).map((k) => [k, { from: before[k], to: after[k] }])
     );
     if (Object.keys(changes).length) {
-      createEventLog(db, null, { now: ctx.deps.now }).emit({
+      createEventLog(db, null, { now: ctx.deps.now, account: mirror?.config.id }).emit({
         type: "settings.changed", level: "warn",
         message: `risk limits changed from the dashboard: ${Object.entries(changes).map(([k, c]) => `${k} ${c.from} → ${c.to}`).join(", ")}`,
         data: { key: "risk", changes },

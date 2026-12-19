@@ -52,9 +52,9 @@ function show(unit: Unit, v: number) {
 }
 
 /** The risk limits: read-only rows, or a form that saves them to the bot's database. They apply from the next run. */
-export function RiskLimits() {
+export function RiskLimits({ account = "main" }: { account?: string }) {
   const utils = trpc.useUtils();
-  const risk = trpc.config.risk.useQuery();
+  const risk = trpc.config.risk.useQuery({ account });
   const [draft, setDraft] = useState<Record<Key, string> | null>(null);
   const save = trpc.config.setRisk.useMutation({
     onSuccess: () => {
@@ -78,7 +78,7 @@ export function RiskLimits() {
     if (!draft) return;
     // Every field is sent; the server drops the ones equal to their default, so those keep following the code.
     const next = Object.fromEntries(FIELDS.map((f) => [f.key, fromInput(f.unit, draft[f.key].trim())]));
-    save.mutate({ overrides: next });
+    save.mutate({ account, overrides: next });
   };
 
   const aside = changedCount ? `${changedCount} changed from the defaults` : "code defaults";

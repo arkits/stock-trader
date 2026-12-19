@@ -2,19 +2,25 @@ import { cn } from "@/lib/utils";
 import { trpc } from "@/trpc";
 
 /** Trading on or off. Off, runs still happen and log what they would do, but no order is sent. */
-export function KillSwitch({ id = "kill-switch" }: { id?: string }) {
+export function KillSwitch({ id = "kill-switch", account = "main" }: { id?: string; account?: string }) {
   const utils = trpc.useUtils();
   const status = trpc.status.get.useQuery(undefined, { refetchInterval: 10_000 });
   const set = trpc.status.setTradingEnabled.useMutation({ onSettled: () => utils.status.get.invalidate() });
-  const enabled = set.isPending ? set.variables.enabled : (status.data?.tradingEnabled ?? false);
-  const disabled = !status.data || set.isPending;
+  const mirror = status.data?.mirrors.find((m) => m.id === account);
+  const saved = account === "main" ? status.data?.tradingEnabled : mirror?.tradingEnabled;
+  const enabled = set.isPending ? set.variables.enabled : (saved ?? false);
+  const disabled = saved === undefined || set.isPending;
+  const change = (value: boolean) => {
+    if (value && mirror?.realMoney && !window.confirm(`Let the bot trade real money in the "${account}" account, up to $${mirror.allocationUsd}?`)) return;
+    set.mutate({ account, enabled: value });
+  };
   const option = (value: boolean, label: string) => (
     <button
       type="button"
       role="radio"
       aria-checked={enabled === value}
       disabled={disabled}
-      onClick={() => enabled !== value && set.mutate({ enabled: value })}
+      onClick={() => enabled !== value && change(value)}
       className={cn(
         "flex h-7 items-center gap-1.5 rounded-md px-3 text-[13px] font-medium transition-all disabled:cursor-wait",
         enabled === value

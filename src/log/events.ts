@@ -31,7 +31,7 @@ export interface EventLog {
 export function createEventLog(
   db: Db,
   runId: number | null,
-  opts: { now?: Now; out?: (line: string) => void; report?: Report } = {}
+  opts: { now?: Now; out?: (line: string) => void; report?: Report; account?: string } = {}
 ): EventLog {
   const now = opts.now ?? (() => new Date());
   // Tests exercise the log through the database; the stdout copy is for `dokku logs`.
@@ -61,10 +61,12 @@ export function createEventLog(
         data: e.data ?? null,
       };
       db.insert(events).values(row).run();
-      out(JSON.stringify(row));
+      // The stored row needs no account: each account has its own database. The shared outputs do.
+      const shared = opts.account ? { ...row, account: opts.account } : row;
+      out(JSON.stringify(shared));
       try {
-        logEvent(row);
-        if (shouldReport(row.type, row.level)) report(row, e.error);
+        logEvent(shared);
+        if (shouldReport(row.type, row.level)) report(shared, e.error);
       } catch (err) {
         // Reporting a problem must never become one: the event is already stored.
         console.error(`[monitoring] could not report ${row.type}: ${err instanceof Error ? err.message : String(err)}`);

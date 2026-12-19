@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, gte, lt, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { events, llmCalls } from "../../db/schema";
+import { accountInput, accountOf } from "../account";
 import { publicProcedure, router } from "../trpc";
 import { page, pageInput } from "./runs";
 
@@ -10,9 +11,9 @@ const range = { from: z.string().optional(), to: z.string().optional() };
 export const logRouter = router({
   /** The audit log, newest first. Every filter is optional and they combine. `from` and `to` are UTC ISO times, inclusive. */
   events: publicProcedure
-    .input(z.object({ ...pageInput, ...range, type: z.string().optional(), symbol: z.string().optional(), level: z.enum(["info", "warn", "error"]).optional() }))
+    .input(z.object({ ...accountInput, ...pageInput, ...range, type: z.string().optional(), symbol: z.string().optional(), level: z.enum(["info", "warn", "error"]).optional() }))
     .query(({ ctx, input }) => {
-      const rows = ctx.deps.db
+      const rows = accountOf(ctx, input.account).db
         .select()
         .from(events)
         .where(

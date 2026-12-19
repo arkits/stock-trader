@@ -1,4 +1,6 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useState } from "react";
+import { AccountTabs } from "@/components/AccountTabs";
+import { EventList } from "@/components/EventList";
 import { Link } from "@/lib/nav";
 import { Board, Delta, Empty, Figure, Loading, PageHeader, Problem, Row, RunStatusTag, Section } from "@/components/bits";
 import { KillSwitch } from "@/components/KillSwitch";
@@ -47,8 +49,45 @@ function SystemPanel() {
   );
 }
 
+/** A following account: whether it may trade, how much it may use, and what it did last. */
+function MirrorPanel({ account }: { account: string }) {
+  const status = trpc.status.get.useQuery(undefined, { refetchInterval: 10_000 });
+  const m = status.data?.mirrors.find((x) => x.id === account);
+  return (
+    <Section title={`Account: ${account}`} className="lg:mb-0">
+      {!m ? <Loading /> : (
+        <>
+          <dl>
+            <Row k="Money">{m.realMoney ? <span className="text-warn">real</span> : "paper"}</Row>
+            <Row k="Mode">{m.mode === "on" ? "on" : <span className="text-warn">dry run</span>}</Row>
+            <Row k="Allocation">{usd(m.allocationUsd)}</Row>
+            <Row k="Last run">{m.failing ? <span className="text-loss">failed</span> : "ok"}</Row>
+          </dl>
+          <div className="mt-3 border-t border-border pt-3">
+            <div className="mb-2 text-xs text-muted-foreground">{m.mode === "on" ? "Kill switch for this account" : "Sends no orders in dry run"}</div>
+            {m.mode === "on" && <KillSwitch id={`kill-switch-${account}`} account={account} />}
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
+function MirrorActivity({ account }: { account: string }) {
+  const log = trpc.log.events.useQuery({ account, limit: 30 }, { refetchInterval: 30_000 });
+  return (
+    <Section title="Latest activity in this account">
+      {log.isError ? <Problem title="Could not load the activity">{log.error.message}</Problem>
+        : !log.data ? <Loading />
+        : log.data.items.length ? <EventList events={log.data.items} showRun showDate /> : <Empty>Nothing yet.</Empty>}
+    </Section>
+  );
+}
+
 export function Overview() {
-  const overview = trpc.portfolio.overview.useQuery(undefined, { refetchInterval: 30_000 });
+  const [account, setAccount] = useState("main");
+  const isMain = account === "main";
+  const overview = trpc.portfolio.overview.useQuery({ account }, { refetchInterval: 30_000 });
   const o = overview.data;
   const last = o?.series[o.series.length - 1];
   const lastSpy = o ? [...o.series].reverse().find((p) => p.spyPct !== null) : undefined;
@@ -57,7 +96,9 @@ export function Overview() {
 
   return (
     <>
-      <PageHeader kicker={o?.benchmarkStart ? `Paper account · since ${day(o.benchmarkStart)}` : "Paper account"} title={<>The bot <span className="text-muted-foreground">vs</span> <span className="ember-text">holding SPY</span></>} />
+      <PageHeader kicker={`${isMain ? "Paper account" : `Account: ${account}`}${o?.benchmarkStart ? ` · since ${day(o.benchmarkStart)}` : ""}`} title={<>The bot <span className="text-muted-foreground">vs</span> <span className="ember-text">holding SPY</span></>}>
+        <AccountTabs value={account} onChange={setAccount} />
+      </PageHeader>
       {overview.isError && <Problem title="Could not load the portfolio">{overview.error.message}</Problem>}
       {o?.brokerError && <Problem title="Alpaca did not answer, so the account and positions are missing">{o.brokerError}</Problem>}
       {!o && overview.isLoading && <Loading />}
@@ -88,7 +129,7 @@ export function Overview() {
                 <Empty>The chart starts once the bot has completed two runs.</Empty>
               )}
             </Section>
-            <SystemPanel />
+            {isMain ? <SystemPanel /> : <MirrorPanel account={account} />}
           </div>
 
           <Section title="Positions" aside={`${o.positions.length} held`} flush>
@@ -138,6 +179,7 @@ export function Overview() {
               </Table>
             )}
           </Section>
+          {!isMain && <MirrorActivity account={account} />}
         </>
       )}
     </>

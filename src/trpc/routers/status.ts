@@ -3,6 +3,8 @@ import { z } from "zod";
 import { AlpacaError } from "../../alpaca/types";
 import { getSetting, setSetting } from "../../db/settings";
 import { createEventLog } from "../../log/events";
+import { isRealMoney } from "../../mirror/account";
+import { accountInput, accountOf } from "../account";
 import { publicProcedure, router } from "../trpc";
 
 export const statusRouter = router({
@@ -22,14 +24,26 @@ export const statusRouter = router({
       models: config.llm.models[config.llm.provider],
       marketOpen,
       dbSizeBytes: size?.size ?? 0,
+      /** Accounts that follow this one. Never their keys. */
+      mirrors: deps.mirrors.map(({ config: m, db }) => ({
+        id: m.id, mode: m.mode, realMoney: isRealMoney(m), allocationUsd: m.allocationUsd,
+        tradingEnabled: getSetting(db, "trading_enabled") === "true", failing: getSetting(db, "failing") === "true",
+      })),
     };
   }),
 
-  /** The kill switch. Off: runs still happen and log what they would do, but no order of any kind is sent. */
-  setTradingEnabled: publicProcedure.input(z.object({ enabled: z.boolean() })).mutation(({ ctx, input }) => {
+  /**
+   * One account's kill switch. Off: runs still happen and log what they would do, but no order of any kind is sent there.
+   * A mirror can be switched on only in mode `on`, so a switch flipped earlier never starts trading by a config change alone.
+   */
+  setTradingEnabled: publicProcedure.input(z.object({ ...accountInput, enabled: z.boolean() })).mutation(({ ctx, input }) => {
     const value = String(input.enabled);
-    setSetting(ctx.deps.db, "trading_enabled", value);
-    createEventLog(ctx.deps.db, null, { now: ctx.deps.now }).emit({
+    const { db, mirror } = accountOf(ctx, input.account);
+    if (mirror && input.enabled && mirror.config.mode !== "on") {
+      throw new TRPCError({ code: "BAD_REQUEST", message: `the ${mirror.config.id} account is in ${mirror.config.mode} mode; set its MODE to on first` });
+    }
+    setSetting(db, "trading_enabled", value);
+    createEventLog(db, null, { now: ctx.deps.now, account: mirror?.config.id }).emit({
       type: "settings.changed", level: input.enabled ? "info" : "warn",
       message: `trading ${input.enabled ? "enabled" : "disabled"} from the dashboard`, data: { key: "trading_enabled", value },
     });

@@ -2,6 +2,8 @@ import * as Sentry from "@sentry/bun";
 
 /** The parts of a stored event that a Sentry report needs. */
 export type ReportableEvent = {
+  /** The mirror account it happened in. Absent for the main account. */
+  account?: string;
   runId: number | null;
   type: string;
   level: "info" | "warn" | "error";
@@ -57,6 +59,7 @@ export function reportEvent(e: ReportableEvent, error?: unknown): void {
   Sentry.withScope((scope) => {
     scope.setLevel(e.level === "warn" ? "warning" : e.level);
     scope.setTag("type", e.type);
+    if (e.account) scope.setTag("account", e.account);
     if (e.symbol !== null) scope.setTag("symbol", e.symbol);
     if (e.runId !== null) scope.setTag("runId", e.runId);
     scope.setContext("event", { message: e.message, thesisId: e.thesisId, data: e.data });
@@ -65,7 +68,7 @@ export function reportEvent(e: ReportableEvent, error?: unknown): void {
       return;
     }
     // Messages carry symbols and prices, so without this every occurrence would open its own issue.
-    scope.setFingerprint([e.type]);
+    scope.setFingerprint(e.account ? [e.type, e.account] : [e.type]);
     Sentry.captureMessage(`${e.type}: ${e.message}`);
   });
 }
@@ -74,6 +77,7 @@ export function reportEvent(e: ReportableEvent, error?: unknown): void {
 export function logEvent(e: ReportableEvent): void {
   Sentry.logger[e.level](`${e.type}: ${e.message}`, {
     type: e.type,
+    ...(e.account ? { account: e.account } : {}),
     ...(e.symbol === null ? {} : { symbol: e.symbol }),
     ...(e.runId === null ? {} : { runId: e.runId }),
     ...(e.thesisId === null ? {} : { thesisId: e.thesisId }),

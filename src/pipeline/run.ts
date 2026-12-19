@@ -1,27 +1,28 @@
-import { and, eq, gt, gte } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Alerts } from "../alerts";
-import type { MarketDataClient, NewsClient, Position, TradingClient } from "../alpaca/types";
+import type { MarketDataClient, NewsClient, TradingClient } from "../alpaca/types";
 import type { Config } from "../config";
 import type { Db } from "../db";
-import { equitySnapshots, events, llmCalls, orders, theses } from "../db/schema";
+import { equitySnapshots, events, llmCalls } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
-import { type Decider, type Intent, LLM_FAILURE_EVENTS, LLM_SUCCESS_EVENTS, type RunContext } from "../decider/types";
-import { type ExecDeps, type TradeGate, ensureStops, executeDecision } from "../execution/executor";
+import { type Decider, LLM_FAILURE_EVENTS, LLM_SUCCESS_EVENTS, type RunContext } from "../decider/types";
+import { type ExecDeps, type TradeGate, ensureStops } from "../execution/executor";
 import { etDate, tradingDaysBetween } from "../lib/time";
 import type { Llm } from "../llm/types";
 import { type EventLog, type Now, createEventLog } from "../log/events";
-import { evaluate } from "../risk/engine";
+import { type MirrorAccount, runMirror } from "../mirror/run";
 import { getRisk, investedCapFor } from "../risk/settings";
 import type { RunHandler } from "../scheduler/runner";
 import { mergeIntents, ruleIntents } from "../thesis/rules";
 import { writePostmortems } from "../thesis/postmortem";
-import { getThesis, lastReviews, listOpenTheses, reviseThesis } from "../thesis/store";
+import { lastReviews, listOpenTheses, reviseThesis } from "../thesis/store";
 import { trailingStop } from "../thesis/trailing";
 import { discover } from "./discovery";
 import { type LivePrice, livePrice } from "./live-price";
 import { ingestNews } from "./news";
 import { dailySummary } from "./postclose";
 import { reconcile } from "./reconcile";
+import { executeIntents } from "./trade";
 import { buildSnapshots } from "./signals";
 import { createUniverse } from "./universe";
 import { type SectorSource, loadSectors, refreshSectors } from "../sectors";
@@ -34,6 +35,8 @@ export type AppDeps = {
   news: NewsClient;
   llm: Llm;
   alerts: Alerts;
+  /** Other accounts that follow the main one. Usually empty. */
+  mirrors: MirrorAccount[];
   /** Sector classification for the sector cap. */
   sectors: SectorSource;
   /** Builds the decider for one run, bound to that run's event log. */
@@ -135,7 +138,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     // 6. Decide.
     const calendar = await deps.trading.getCalendar(etDate(new Date(now.getTime() - 14 * DAY_MS)), etDate(now));
     const tradingDaysSince = (iso: string) => tradingDaysBetween(calendar, iso, now.toISOString());
-    let positions = await deps.trading.getPositions();
+    const positions = await deps.trading.getPositions();
     const investedNow = positions.reduce((sum, p) => sum + p.marketValue, 0);
     const portfolio = {
       equity: account.equity,
@@ -198,87 +201,21 @@ export function createRunHandler(deps: AppDeps): RunHandler {
         return null;
       }
     };
-    const minutesToClose = session ? (new Date(session.close).getTime() - now.getTime()) / 60_000 : null;
-    const sessionOpen = session?.open ?? now.toISOString();
-    let entriesToday = db
-      .select({ id: orders.id })
-      .from(orders)
-      .where(and(eq(orders.role, "entry"), gt(orders.filledQty, 0), gte(orders.submittedAt, sessionOpen)))
-      .all().length;
-    const stoppedOutRecently = (symbol: string): boolean =>
-      db
-        .select({ closedAt: theses.closedAt })
-        .from(theses)
-        .where(and(eq(theses.symbol, symbol), eq(theses.closeReason, "stop")))
-        .all()
-        // The session the stop fired in does not count: cooldownTradingDays whole sessions must pass after it.
-        .some((t) => t.closedAt !== null && tradingDaysSince(t.closedAt) <= risk.cooldownTradingDays);
-
-    let riskAccount = account;
-    let committedCash = 0;
-    const committedBySector = new Map<string, number>();
-    const approvedEntries: Position[] = [];
-    const sectorFor = (symbol: string) => {
-      const name = sectorOf(symbol);
-      if (name === null) return null;
-      const others = new Set(
-        [...positions.filter((p) => p.qty >= 1), ...approvedEntries].filter((p) => p.symbol !== symbol && sectorOf(p.symbol) === name).map((p) => p.symbol)
-      );
-      const held = positions.filter((p) => sectorOf(p.symbol) === name).reduce((sum, p) => sum + p.marketValue, 0);
-      return { name, positions: others.size, exposure: held + (committedBySector.get(name) ?? 0) };
+    const trade = {
+      runId, regime: market.regime, decisionPriceOf, priceOf: currentPriceOf, sectorOf, tradingDaysSince,
+      minutesToClose: session ? (new Date(session.close).getTime() - now.getTime()) / 60_000 : null,
+      sessionOpen: session?.open ?? now.toISOString(),
     };
-    const handle = async (intent: Intent): Promise<void> => {
-      const thesis = getThesis(db, intent.thesisId);
-      if (!thesis || thesis.symbol !== intent.symbol) {
-        log.emit({ type: "intent.dropped", level: "warn", symbol: intent.symbol, thesisId: intent.thesisId, message: "the intent names a thesis that does not exist for this symbol", data: intent });
-        return;
-      }
-      const isBuy = intent.action === "enter" || intent.action === "add";
-      const live = isBuy ? await currentPriceOf(intent.symbol) : null;
-      const decision = evaluate({
-        intent, thesis, price: live?.price ?? null, stalePrice: live?.stale ?? null, decisionPrice: decisionPriceOf(intent.symbol), account: riskAccount, positions: [...positions, ...approvedEntries], committedCash,
-        entriesToday, stoppedOutRecently: stoppedOutRecently(intent.symbol), minutesToClose, settings: risk, regime: market.regime,
-        sector: sectorFor(intent.symbol),
-      });
-      if (!decision.ok) {
-        log.emit({
-          type: "risk.rejected", symbol: intent.symbol, thesisId: thesis.id, message: `${intent.action} rejected by ${decision.rule}: ${decision.detail}`,
-          data: { rule: decision.rule, detail: decision.detail, action: intent.action, source: intent.source, reason: intent.reason },
-        });
-        return;
-      }
-      log.emit({
-        type: "risk.approved", symbol: intent.symbol, thesisId: thesis.id,
-        message: `${intent.action} ${decision.qty} ${intent.symbol}${decision.side === "buy" ? ` limit ${decision.limitPrice}` : ""}`,
-        data: { ...decision, action: intent.action, source: intent.source, reason: intent.reason },
-      });
-      if (decision.side === "buy") {
-        // Reserve before sending: the account figures above are from the start of the run.
-        committedCash += decision.qty * decision.limitPrice;
-        const name = sectorOf(intent.symbol);
-        if (name !== null) committedBySector.set(name, (committedBySector.get(name) ?? 0) + decision.qty * decision.limitPrice);
-        if (intent.action === "enter") {
-          entriesToday++;
-          approvedEntries.push({ symbol: intent.symbol, qty: decision.qty, avgEntryPrice: decision.limitPrice, marketValue: 0, currentPrice: decision.limitPrice, unrealizedPlPct: 0 });
-        }
-      }
-      // The gate is read again for every order: the model calls above can take minutes, and the kill switch must
-      // stop a run that is already under way, not only the next one.
-      await executeDecision(exec, { runId, intent, thesis, decision, gate: tradeGate(deps, slot.canTrade, clock.isOpen) });
-    };
-
-    const sells = intents.filter((i) => i.action === "exit" || i.action === "trim");
-    const buys = intents
-      .filter((i) => i.action === "enter" || i.action === "add")
-      .map((intent) => ({ intent, confidence: getThesis(db, intent.thesisId)?.current.confidence ?? 0 }))
-      .sort((a, b) => b.confidence - a.confidence)
-      .map((b) => b.intent);
-    for (const intent of sells) await handle(intent);
-    if (sells.length && buys.length) {
-      [riskAccount, positions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
-    }
-    for (const intent of buys) await handle(intent);
+    const { filledBuys } = await executeIntents(exec, { ...trade, intents, account, positions, risk, gate: () => tradeGate(deps, slot.canTrade, clock.isOpen) });
     if (trailed > 0) await ensureStops(exec, runId, tradeGate(deps, slot.canTrade, clock.isOpen));
+
+    // 7b. The accounts that follow this one. Each has its own database, limits and switch, and cannot fail this run.
+    for (const mirror of deps.mirrors) {
+      await runMirror(
+        { mirror, mainDb: db, mainLog: log, now: deps.now, sleep: deps.sleep, forceDryRun: config.dryRun },
+        { ...trade, intents, filledBuys, canTrade: slot.canTrade && clock.isOpen, date: session?.date ?? etDate(now), spyPrice: market.spyPrice, postclose: slot.kind === "postclose" }
+      );
+    }
 
     // 8. Wrap-up.
     const [endAccount, endPositions] = await Promise.all([deps.trading.getAccount(), deps.trading.getPositions()]);
@@ -298,7 +235,7 @@ export function createRunHandler(deps: AppDeps): RunHandler {
       await writePostmortems({ db, llm: deps.llm, log, now: deps.now }, runId, since);
       await dailySummary(
         { db, alerts: deps.alerts, log, now: deps.now },
-        { account: endAccount, positions: endPositions, sessionOpenIso: sessionOpen, spyPrice: market.spyPrice }
+        { account: endAccount, positions: endPositions, sessionOpenIso: trade.sessionOpen, spyPrice: market.spyPrice }
       );
     }
 

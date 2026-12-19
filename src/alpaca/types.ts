@@ -1,4 +1,8 @@
-export type Account = { equity: number; lastEquity: number; cash: number; tradingBlocked: boolean };
+export type Account = {
+  equity: number; lastEquity: number; cash: number; tradingBlocked: boolean;
+  /** What can be bought without borrowing. Mirrors never spend more than this. */
+  nonMarginBuyingPower?: number;
+};
 
 export type Position = {
   symbol: string;

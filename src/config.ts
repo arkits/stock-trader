@@ -1,6 +1,20 @@
 import { z } from "zod";
 
 export const PAPER_URL = "https://paper-api.alpaca.markets";
+export const LIVE_URL = "https://api.alpaca.markets";
+
+/**
+ * A second Alpaca account that follows the main one's trades. Only here may the live URL appear.
+ * `dry-run` reads the account and logs what it would send; only `on` can send orders, and then the account's own
+ * dashboard switch must be on as well.
+ */
+export type MirrorConfig = {
+  id: string;
+  alpaca: { keyId: string; secretKey: string; baseUrl: string };
+  mode: "dry-run" | "on";
+  /** The most the bot may put to work in this account. Limits are measured against it, not the whole account. */
+  allocationUsd: number;
+};
 
 export type ProviderName = "openrouter" | "claude-sdk";
 
@@ -31,6 +45,7 @@ export type Config = {
   };
   gotify: { url: string | null; token: string | null };
   dashboardPassword: string | null;
+  mirrors: MirrorConfig[];
 };
 
 type Env = Record<string, string | undefined>;
@@ -61,6 +76,7 @@ const EnvSchema = z.object({
   GOTIFY_SERVER_URL: str,
   GOTIFY_APP_TOKEN: str,
   DASHBOARD_PASSWORD: str,
+  MIRROR_ACCOUNTS: str,
   EXCLUDE_SYMBOLS: str,
 });
 
@@ -77,6 +93,38 @@ function positiveNumber(value: string | undefined, fallback: number, name: strin
 }
 
 /**
+ * MIRROR_ACCOUNTS=live lists the accounts; each reads MIRROR_<ID>_KEY_ID, _SECRET_KEY, _BASE_URL, _MODE and _ALLOCATION_USD.
+ * An account whose mode is missing or `off` is left out entirely. Anything unclear stops the start-up: this can be real money.
+ */
+function loadMirrors(env: Env, list: string | undefined, mainKeyId: string, dashboardPassword: string | undefined): MirrorConfig[] {
+  const ids = (list ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const out: MirrorConfig[] = [];
+  const keys = new Set([mainKeyId]);
+  if (new Set(ids).size !== ids.length) throw new Error("MIRROR_ACCOUNTS names an account twice");
+  for (const id of ids) {
+    if (!/^[a-z][a-z0-9_]{0,19}$/.test(id) || id === "main") throw new Error(`Invalid MIRROR_ACCOUNTS name "${id}"`);
+    const name = (field: string) => `MIRROR_${id.toUpperCase()}_${field}`;
+    const read = (field: string) => env[name(field)]?.trim() || undefined;
+    const mode = (read("MODE") ?? "off").toLowerCase();
+    if (mode === "off") continue;
+    if (mode !== "dry-run" && mode !== "on") throw new Error(`Invalid env ${name("MODE")}: expected off, dry-run or on, got "${mode}"`);
+    const keyId = required(read("KEY_ID"), name("KEY_ID"));
+    if (keys.has(keyId)) throw new Error(`${name("KEY_ID")} is already used by another account`);
+    keys.add(keyId);
+    const baseUrl = required(read("BASE_URL"), name("BASE_URL")).replace(/\/+$/, "");
+    if (baseUrl !== PAPER_URL && baseUrl !== LIVE_URL) throw new Error(`${name("BASE_URL")} must be ${LIVE_URL} or ${PAPER_URL}`);
+    if (mode === "on" && !dashboardPassword) {
+      throw new Error(`${name("MODE")}=on needs DASHBOARD_PASSWORD: without it anyone who can reach the dashboard could trade this account`);
+    }
+    out.push({
+      id, mode, alpaca: { keyId, secretKey: required(read("SECRET_KEY"), name("SECRET_KEY")), baseUrl },
+      allocationUsd: positiveNumber(required(read("ALLOCATION_USD"), name("ALLOCATION_USD")), 0, name("ALLOCATION_USD")),
+    });
+  }
+  return out;
+}
+
+/**
  * Alpaca's news feed (fiscal.ai) publishes in bursts at :01-:05 and :31-:35. With the default 15-minute loop, an offset
  * of 6 puts ticks at :06, :21, :36 and :51, so two of every four ticks see headlines a few minutes old instead of 14.
  */
@@ -87,7 +135,7 @@ export function loadConfig(env: Env = process.env): Config {
 
   const baseUrl = (e.APCA_API_BASE_URL ?? PAPER_URL).replace(/\/+$/, "");
   if (baseUrl !== PAPER_URL) {
-    throw new Error(`APCA_API_BASE_URL must be the paper URL ${PAPER_URL}; this bot only trades on paper.`);
+    throw new Error(`APCA_API_BASE_URL must be the paper URL ${PAPER_URL}; the main account only trades on paper.`);
   }
 
   const llmProvider: ProviderName = e.LLM_PROVIDER ?? "claude-sdk";
@@ -160,5 +208,6 @@ export function loadConfig(env: Env = process.env): Config {
       token: e.GOTIFY_APP_TOKEN ?? null,
     },
     dashboardPassword: e.DASHBOARD_PASSWORD ?? null,
+    mirrors: loadMirrors(env, e.MIRROR_ACCOUNTS, required(e.APCA_API_KEY_ID, "APCA_API_KEY_ID"), e.DASHBOARD_PASSWORD),
   };
 }

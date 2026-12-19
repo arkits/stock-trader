@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { AccountTabs } from "@/components/AccountTabs";
 import { useNavigate } from "@/lib/nav";
 import { Play } from "lucide-react";
 import { Loading, PageHeader, Problem, Row, Section, Tag } from "@/components/bits";
@@ -8,6 +10,7 @@ import { bytes } from "@/lib/format";
 import { trpc } from "@/trpc";
 
 export function Settings() {
+  const [account, setAccount] = useState("main");
   const navigate = useNavigate();
   const utils = trpc.useUtils();
   const config = trpc.config.get.useQuery();
@@ -75,7 +78,10 @@ export function Settings() {
               })}
             </dl>
           </Section>
-          <RiskLimits />
+          <div>
+            <div className="mb-2 empty:hidden"><AccountTabs value={account} onChange={setAccount} /></div>
+            <RiskLimits key={account} account={account} />
+          </div>
           <Section title="Discovery">
             <dl>
               <Row k="Lowest price">${c.discovery.minPrice}</Row>

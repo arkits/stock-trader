@@ -39,7 +39,7 @@ The bot keeps one **thesis** per stock: the catalyst, why the stock should rise,
 
 The model proposes; code decides. Regardless of what the model answers:
 
-- Long only, whole shares, paper account only (any other Alpaca URL is refused at start-up).
+- Long only, whole shares. The main account is paper only (any other Alpaca URL is refused at start-up).
 - Position size comes from the risk limits, never from the model.
 - A stop must be 1–10% below the entry, and on a held position it can be raised but never lowered below the stop it was entered with.
 - Defaults: 5% of equity per position, 0.5% of equity at risk per trade, 8 positions, 60% invested (30% while SPY is below its 200-day average), 4 entries per day, 1 add per thesis, no entries after a 2% down day or in the last 30 minutes, minimum confidence 0.6, one-day cooldown after a stop-out, an entry's target at least 1.5 times as far above the price as its stop is below it, and at most 3 positions or 35% of equity in one sector.
@@ -72,6 +72,29 @@ bun run start           # http://localhost:4108
 To use OpenRouter instead, set `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_CHEAP` and `OPENROUTER_MODEL_STRONG`. `LLM_FALLBACK_PROVIDER` names a second provider to try when a call to the first fails.
 
 Optional: `GOTIFY_SERVER_URL` and `GOTIFY_APP_TOKEN` for push alerts, `SENTRY_DSN` for error reports, `DASHBOARD_PASSWORD` for HTTP Basic auth on the dashboard and API, `EXCLUDE_SYMBOLS`, `LOOP_INTERVAL_MINUTES`, `TICK_OFFSET_MINUTES` (default 6). Risk limits are not set here; see the risk section above.
+
+## Trading a second account
+
+The main paper account makes every decision. Other Alpaca accounts, real-money ones included, can follow it (`src/mirror/`). None is configured by default.
+
+How a follower works, at the end of each run's trading step:
+
+- **Buys:** it follows only buys that filled in the main account in that run. It never buys into positions the main account already held.
+- **Sells:** it follows exits and trims. If it misses an exit, it sells on the next run because the main position is closed.
+- **Own limits:** orders go through the same risk engine with the account's own limits, starting from the code defaults. Size, stops, fills, daily loss limit and kill switch are all its own, so the two accounts will differ.
+- **Allocation:** `MIRROR_<ID>_ALLOCATION_USD` is treated as a separate pot. Sizing, the loss limit and returns are measured against it. Cash is capped by it and by what the account can buy without margin.
+- **Your own holdings:** stocks and orders the bot did not place are never sold, cancelled or adopted. A symbol you already hold is skipped.
+- **Own database:** `DATA_DIR/mirror-<id>.db`, same schema. A failure is logged and alerted once, and does not fail the main run.
+
+Two locks must both be open before a follower sends an order: `MIRROR_<ID>_MODE=on` (which also requires `DASHBOARD_PASSWORD`), and the account's own switch on the dashboard, which starts off. `DRY_RUN=true` overrides both. In `dry-run` mode it logs the entries it would size; it holds nothing, so it logs no exits.
+
+Known limits:
+
+- If the main account's run fails (for example its API is down), followers do nothing that run. Their stops stay at the broker.
+- Turning off a follower's switch blocks its exits and stop changes too. Turning off only the main account stops new follower buys, but followers can still sell.
+- If a position disappears from the main account by hand, the follower keeps its shares and stop and alerts you daily.
+- Dividends, fees and stock splits are not reflected in a follower's figures. After a split, check the position by hand.
+- Setting `MODE=off` or removing an account stops all management of it. Close its positions first.
 
 ## Development
 

@@ -2,6 +2,10 @@
 
 Source: `src/trpc/routers/`. Queries are `GET /trpc/<proc>?input=<url-encoded JSON>`; `api.sh` does the encoding and unwraps `result.data`. Errors come back as `{error: {message, data: {code, httpStatus}}}` (e.g. `NOT_FOUND`).
 
+## Accounts
+
+The main paper account decides; `status.get` lists followers in `mirrors: [{id, mode, realMoney, allocationUsd, tradingEnabled, failing}]`. `portfolio.overview`, `log.events`, `config.risk`, `config.setRisk`, `status.setTradingEnabled` and `db.query` take an optional `account` (a mirror's id; default `main`). Never switch a mirror on without the user's explicit request: it can be real money. A mirror's theses have the same ids as the main ones.
+
 ## status
 
 **`status.get`** (no input)

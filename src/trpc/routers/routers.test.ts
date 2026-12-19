@@ -11,6 +11,7 @@ import { createEventLog } from "../../log/events";
 import { TEST_FIELDS, TEST_SESSION, eventsOf, fakeSectors, testConfig } from "../../testing";
 import { closeThesis, createThesis, insertLesson, markEntered, recordReview, reviseThesis } from "../../thesis/store";
 import { RISK_DEFAULTS, RISK_LIMITS, getRisk } from "../../risk/settings";
+import { createMirror } from "../../mirror/account";
 import { createAppRouter } from ".";
 
 const NOW = new Date("2026-12-08T15:00:00.000Z");
@@ -320,4 +321,32 @@ test("config.setRisk with no change logs nothing", async () => {
   const s = setup();
   await s.api.config.setRisk({ overrides: {} });
   expect(eventsOf(s.db).filter((e) => e.type === "settings.changed")).toHaveLength(0);
+});
+
+test("a second account has its own switch, limits, log and portfolio, and shows no keys", async () => {
+  const make = (mode: "on" | "dry-run") => {
+    const fake = createFakeAlpaca();
+    return createMirror(
+      { id: "live", mode, allocationUsd: 2000, alpaca: { keyId: "KEY-2", secretKey: "SECRET-2", baseUrl: "https://api.alpaca.markets" } },
+      { db: openDb(":memory:"), raw: fake.trading, alerts: { send: async () => {} }, now: () => NOW }
+    );
+  };
+  const mirror = make("on");
+  const s = setup({}, { mirrors: [mirror] });
+  const status = await s.api.status.get();
+  expect(status.mirrors).toEqual([{ id: "live", mode: "on", realMoney: true, allocationUsd: 2000, tradingEnabled: false, failing: false }]);
+  expect(JSON.stringify([status, await s.api.config.get()])).not.toMatch(/KEY-2|SECRET-2/);
+
+  await s.api.status.setTradingEnabled({ account: "live", enabled: true });
+  expect(getSetting(mirror.db, "trading_enabled")).toBe("true");
+  expect(getSetting(s.db, "trading_enabled")).toBeNull();
+  await s.api.config.setRisk({ account: "live", overrides: { maxOpenPositions: 2 } });
+  expect((await s.api.config.risk({ account: "live" })).values.maxOpenPositions).toBe(2);
+  expect((await s.api.config.risk()).values).toEqual(RISK_DEFAULTS);
+  expect((await s.api.log.events({ account: "live", limit: 10 })).items.map((e) => e.type)).toEqual(["settings.changed", "settings.changed"]);
+  expect((await s.api.portfolio.overview({ account: "live" })).account!.equity).toBe(2000);
+  await expectCode(s.api.portfolio.overview({ account: "nope" }), "NOT_FOUND");
+
+  const dry = setup({}, { mirrors: [make("dry-run")] });
+  await expectCode(dry.api.status.setTradingEnabled({ account: "live", enabled: true }), "BAD_REQUEST");
 });

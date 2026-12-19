@@ -3,13 +3,15 @@ import type { Account, Position } from "../../alpaca/types";
 import { equitySnapshots } from "../../db/schema";
 import { getSetting } from "../../db/settings";
 import { listOpenTheses } from "../../thesis/store";
+import { z } from "zod";
+import { accountInput, accountOf } from "../account";
 import { publicProcedure, router } from "../trpc";
 
 const pctFrom = (value: number, start: number): number => Math.round((value / start - 1) * 1_000_000) / 10_000;
 
 export const portfolioRouter = router({
-  overview: publicProcedure.query(async ({ ctx }) => {
-    const { db, trading } = ctx.deps;
+  overview: publicProcedure.input(z.object(accountInput).optional()).query(async ({ ctx, input }) => {
+    const { db, trading } = accountOf(ctx, input?.account);
 
     // Live from the broker. When it is down the chart below still comes from the database.
     let account: Account | null = null;
