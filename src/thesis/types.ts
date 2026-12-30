@@ -1,7 +1,7 @@
 import type { Tier } from "../llm/types";
 
 export type Horizon = "intraday" | "days" | "weeks" | "months";
-export type CloseReason = "stop" | "thesis_exit" | "invalidated" | "expired" | "intraday_close" | "manual";
+export type CloseReason = "stop" | "thesis_exit" | "invalidated" | "expired" | "intraday_close" | "manual" | "swapped";
 export type ThesisStatus = "watching" | "active" | "closed";
 
 /** The part of a thesis the model writes. Each revision stores a full copy as a new version. */

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { createFakeAlpaca } from "../alpaca/fake";
 import { AlpacaError, type BrokerOrder, type Position } from "../alpaca/types";
 import { createApp } from "../app";
 import { LIVE_URL, type MirrorConfig } from "../config";
 import { openDb } from "../db";
-import { equitySnapshots, orders } from "../db/schema";
+import { equitySnapshots, orders, theses } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
 import type { Intent } from "../decider/types";
 import { createFakeLlm } from "../llm/fake";
@@ -124,6 +125,21 @@ test("exit and trim are followed with this account's own share count", async () 
   expect(s.copy(id)).toMatchObject({ status: "closed", closeReason: "thesis_exit" });
   expect(s.live.state.positions).toEqual([]);
   expect(s.stops()).toEqual([]);
+});
+
+test("a swap is followed: the old position is sold here too and the new one bought", async () => {
+  const s = setup();
+  s.main.state.calendar.unshift({ date: "2026-12-07", open: "2026-12-07T14:30:00.000Z", close: "2026-12-07T21:00:00.000Z" });
+  const old = await s.enter();
+  s.db.update(theses).set({ enteredAt: "2026-12-07T15:00:00.000Z" }).where(eq(theses.id, old)).run();
+  saveRiskOverrides(s.db, { maxOpenPositions: 1, swapMinHoldDays: 1 });
+  const next = createThesis(s.db, { symbol: "ABC", fields: { ...TEST_FIELDS, confidence: 0.9 }, runId: 2, catalystPrice: 100, now: s.now.t });
+  s.plan.intents = [s.intent(next.id, "enter", { symbol: "ABC", swapFor: "XYZ" })];
+  await s.run();
+  expect(getThesis(s.db, old)).toMatchObject({ status: "closed", closeReason: "swapped" });
+  expect(s.copy(old)).toMatchObject({ status: "closed", closeReason: "swapped" });
+  expect(s.copy(next.id)).toMatchObject({ status: "active", symbol: "ABC" });
+  expect(s.live.state.positions.map((p) => p.symbol)).toEqual(["ABC"]);
 });
 
 test("an exit missed during an outage is made up on the next run; the main run is unaffected and one alert goes out", async () => {

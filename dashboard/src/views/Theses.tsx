@@ -13,6 +13,7 @@ const REASONS: Record<NonNullable<Thesis["closeReason"]>, string> = {
   expired: "expired",
   intraday_close: "end of day",
   manual: "closed by hand",
+  swapped: "swapped for a better idea",
 };
 
 function ThesisTable({ theses, kind }: { theses: Thesis[]; kind: "active" | "watching" | "closed" }) {

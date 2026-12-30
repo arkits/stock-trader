@@ -57,7 +57,7 @@ test("a limit touched only inside a bar is ambiguous, conservative by default", 
 
 test("fresh prompts cannot see archived decisions, future bars or future snapshots", async () => {
   const archive = fixture();
-  const fake = createFakeLlm(() => ({ ...answer, decision: "pass", thesis: null }));
+  const fake = createFakeLlm(() => ({ ...answer, swapFor: null, decision: "pass", thesis: null }));
   const frame = archive.frames[0]!;
   expect(history(archive, frame, "ABC", Date.parse(at)).daily).toEqual([bar(-1, 100)]);
   expect(await replay(archive, { mode: "fresh", maxCalls: 1, model: () => fake })).toMatchObject({ modelCalls: 1, fills: 0 });

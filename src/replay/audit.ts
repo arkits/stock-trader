@@ -2,6 +2,7 @@ import { openDb } from "../db";
 import { draftCooldown } from "../decider/draft-cooldown";
 import { NO_MARKET } from "../pipeline/signals";
 import { DraftSchema } from "../decider/schemas";
+import { withSwapField } from "./policy";
 import type { Archive } from "./archive";
 import { round } from "./broker";
 
@@ -28,7 +29,7 @@ export function auditDrafts(archive: Archive) {
         const { snapshot, news } = call.input;
         if (!snapshot) continue;
         const check = cache.check({ symbol: call.symbol, snapshot, news });
-        const result = DraftSchema.safeParse(call.answer);
+        const result = DraftSchema.safeParse(withSwapField(call.answer));
         const outcome = result.success ? result.data.decision : "error";
         if (check?.match) {
           flagged++;

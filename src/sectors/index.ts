@@ -17,6 +17,7 @@ const TIMEOUT_MS = 30_000;
 /** Fewer rows than this means a truncated or changed file: keep the last good copy instead. */
 const MIN_ROWS = 3_000;
 const FETCHED_ON = "sectors_fetched_on";
+const TRIED_ON = "sectors_tried_on";
 
 /**
  * Nasdaq's screener download: every US listing with its sector and industry, in one request, no key.
@@ -51,18 +52,22 @@ export function parseNasdaqRows(rows: Array<Record<string, unknown>>): SectorRow
 }
 
 /**
- * Refreshes the cached sectors once per trading date. On any failure (network, a changed file, too few rows) the last
+ * Tries to refresh the cached sectors once per trading date, which is normally in the pre-market run. Nasdaq has refused
+ * automated downloads since 2026-12-18 by letting them time out, and trying again on every run held up each one by that
+ * timeout. Only an empty cache is worth another try the same day. On any failure (network, a changed file, too few rows) the last
  * good copy stays in place and a warning is logged; a stale sector map is harmless for days, as sectors rarely change.
  */
 export async function refreshSectors(deps: { db: Db; source: SectorSource; log: EventLog; now: Now }): Promise<void> {
   const today = etDate(deps.now());
   if (getSetting(deps.db, FETCHED_ON) === today) return;
+  const cached = deps.db.select({ n: count() }).from(symbolSectors).get()?.n ?? 0;
+  if (cached > 0 && getSetting(deps.db, TRIED_ON) === today) return;
+  setSetting(deps.db, TRIED_ON, today);
   let rows: SectorRow[];
   try {
     rows = await deps.source.fetchAll();
     if (rows.length < MIN_ROWS) throw new Error(`only ${rows.length} rows, expected at least ${MIN_ROWS}`);
   } catch (err) {
-    const cached = deps.db.select({ n: count() }).from(symbolSectors).get()?.n ?? 0;
     deps.log.emit({
       type: "sectors.refresh_failed", level: "warn",
       message: `${err instanceof Error ? err.message : String(err)}; using the cached copy of ${cached} symbols`,

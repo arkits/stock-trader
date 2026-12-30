@@ -20,7 +20,7 @@ const FIELDS = [
   { key: "dailyLossLimitPct", label: "Daily loss limit", unit: "pct", note: "no new entries past this" },
   { key: "minConfidence", label: "Lowest confidence to enter", unit: "ratio", note: "0 to 1" },
   { key: "entryCutoffMinutes", label: "No entries in the last", unit: "minutes", note: "before the close" },
-  { key: "cooldownTradingDays", label: "Cooldown after a stop", unit: "days", note: "before re-entering" },
+  { key: "cooldownTradingDays", label: "Cooldown after a stop or swap", unit: "days", note: "before re-entering" },
   { key: "watchTtlTradingDays", label: "Watch expires after", unit: "days", note: "if never entered" },
   { key: "entryLimitBufferPct", label: "Limit above last price", unit: "pct", note: "for entry orders" },
   { key: "maxEntryDropPct", label: "Block a buy if price fell", unit: "pct", note: "since the model decided" },
@@ -29,6 +29,9 @@ const FIELDS = [
   { key: "trailAtrMultiple", label: "Trailing stop", unit: "multiple", note: "ATRs under the highest close since entry" },
   { key: "breakevenAtR", label: "Stop to breakeven at", unit: "multiple", note: "times the initial risk in profit" },
   { key: "riskOffInvestedPct", label: "Invested when SPY < 200-day", unit: "pct", note: "of equity, at most" },
+  { key: "maxSwapsPerDay", label: "Swaps per day", unit: "count", note: "sell the weakest holding for a better idea" },
+  { key: "swapMinHoldDays", label: "Hold before swapping out", unit: "days", note: "at least" },
+  { key: "swapMinConfidenceGain", label: "Swap needs confidence higher by", unit: "ratio", note: "0 to 1, new idea vs holding" },
   { key: "maxPositionsPerSector", label: "Positions per sector", unit: "count", note: "at most (Nasdaq sectors)" },
   { key: "maxSectorPct", label: "Invested in one sector", unit: "pct", note: "of equity, at most" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; unit: Unit; note: string }>;

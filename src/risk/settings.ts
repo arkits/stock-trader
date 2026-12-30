@@ -33,6 +33,12 @@ export type RiskSettings = {
   maxPositionsPerSector: number;
   /** At most this share of equity in one sector. */
   maxSectorPct: number;
+  /** When the account is full, at most this many holdings a day may be sold to make room for a better idea. */
+  maxSwapsPerDay: number;
+  /** A holding cannot be swapped out until it has been held this many trading days. */
+  swapMinHoldDays: number;
+  /** A swap needs the new thesis's confidence at least this much above the holding's. */
+  swapMinConfidenceGain: number;
 };
 
 export type RiskOverrides = Partial<RiskSettings>;
@@ -61,6 +67,9 @@ export const RISK_DEFAULTS: RiskSettings = {
   minRewardRisk: 1.5,
   maxPositionsPerSector: 3,
   maxSectorPct: 0.35,
+  maxSwapsPerDay: 1,
+  swapMinHoldDays: 3,
+  swapMinConfidenceGain: 0.1,
 };
 
 /** What each limit may be set to: above 0, at most `max`. Anything outside is almost certainly a typo. */
@@ -87,6 +96,9 @@ export const RISK_LIMITS: Record<keyof RiskSettings, { max: number; whole?: true
   minRewardRisk: { max: 20 },
   maxPositionsPerSector: { max: 100, whole: true },
   maxSectorPct: { max: 1 },
+  maxSwapsPerDay: { max: 10, whole: true },
+  swapMinHoldDays: { max: 30, whole: true },
+  swapMinConfidenceGain: { max: 1 },
 };
 
 const KEY = "risk";

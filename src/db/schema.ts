@@ -103,7 +103,7 @@ export const theses = sqliteTable(
     createdAt: text("created_at").notNull(),
     closedAt: text("closed_at"),
     closeReason: text("close_reason", {
-      enum: ["stop", "thesis_exit", "invalidated", "expired", "intraday_close", "manual"],
+      enum: ["stop", "thesis_exit", "invalidated", "expired", "intraday_close", "manual", "swapped"],
     }),
     currentVersion: integer("current_version").notNull(),
     catalystPrice: real("catalyst_price"),

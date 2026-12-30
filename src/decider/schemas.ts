@@ -37,12 +37,15 @@ export const DraftSchema = z.object({
   reason: z.string(),
   thesis: ThesisDraftFields.nullable(),
   enterNow: z.boolean(),
+  /** The held symbol to sell to make room, or null. */
+  swapFor: z.string().nullable(),
 });
 
 export const ReviewSchema = z.object({
   verdict: z.enum(["keep", "revise", "retire"]),
   action: z.enum(["none", "enter", "add", "trim", "exit"]),
   trimFraction: z.number().nullable(),
+  swapFor: z.string().nullable(),
   whatChanged: z.string(),
   reason: z.string(),
   confidence: z.number(),

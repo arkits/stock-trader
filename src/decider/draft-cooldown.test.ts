@@ -17,17 +17,17 @@ function setup(mode: DraftCooldown = "observe") {
   const ctx: RunContext = {
     runId: 0, now: new Date(snap.asOf), slot: { scheduledFor: snap.asOf, kind: "tick", isLastTick: false, canTrade: true },
     session: TEST_SESSION, account: { equity: 10000, lastEquity: 10000, cash: 0, tradingBlocked: false }, positions: [],
-    snapshots: {}, openTheses: [], market: { ...NO_MARKET, spyVsSma50Pct: 1, spyVsSma200Pct: 2 }, companyOf: () => null, tradingDaysSince: () => 0,
+    snapshots: {}, openTheses: [], market: { ...NO_MARKET, spyVsSma50Pct: 1, spyVsSma200Pct: 2 }, companyOf: () => null, tradingDaysSince: () => 0, swapMinHoldDays: 3,
     portfolio: { ...TEST_PORTFOLIO, openPositions: 8 },
     candidates: [{ symbol: "NEW", company: null, snapshot: snap, news: [] }],
   };
   const answer = { draft: "pass", action: "none" };
   const llm = createFakeLlm((req) => {
     if (req.purpose === "thesis.review") return {
-      verdict: "keep", action: answer.action, reason: "", whatChanged: "", confidence: 0.8, trimFraction: null, revision: null,
+      verdict: "keep", action: answer.action, reason: "", whatChanged: "", confidence: 0.8, trimFraction: null, swapFor: null, revision: null,
     };
     if (answer.draft === "error") throw new LlmError("timeout", "late");
-    return { decision: answer.draft, bearCase: "", reason: "", thesis: answer.draft === "pass" ? null : TEST_FIELDS, enterNow: true };
+    return { decision: answer.draft, bearCase: "", reason: "", thesis: answer.draft === "pass" ? null : TEST_FIELDS, enterNow: true, swapFor: null };
   });
   const start = Date.parse(snap.asOf);
   async function tick(min: number) {

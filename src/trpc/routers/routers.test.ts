@@ -16,7 +16,7 @@ import { createAppRouter } from ".";
 
 const NOW = new Date("2026-12-08T15:00:00.000Z");
 const at = (hhmm: string, day = "2026-12-08") => new Date(`${day}T${hhmm}:00.000Z`);
-const keep = { verdict: "keep", action: "none", trimFraction: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
+const keep = { verdict: "keep", action: "none", trimFraction: null, swapFor: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
 
 function setup(env: Record<string, string> = {}, overrides: Partial<AppDeps> = {}) {
   const db = openDb(":memory:");

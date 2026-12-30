@@ -50,11 +50,28 @@ test("refreshSectors fetches once per ET day and keeps the last good copy when a
   await refresh();
   expect(loadSectors(db).get("NVDA")?.sector).toBe("Technology");
   expect(eventsOf(db).find((e) => e.type === "sectors.refresh_failed")).toMatchObject({ level: "warn" });
-  // A failed day is retried on the next run.
+  // One try a day: every run would otherwise wait for the same timeout.
   source.fail = false;
   await refresh();
+  expect(source.calls).toBe(2);
+  expect(getSetting(db, "sectors_fetched_on")).toBe("2026-12-11");
+
+  now = new Date("2026-12-13T13:00:00.000Z");
+  await refresh();
   expect(source.calls).toBe(3);
-  expect(getSetting(db, "sectors_fetched_on")).toBe("2026-12-12");
+  expect(getSetting(db, "sectors_fetched_on")).toBe("2026-12-13");
+});
+
+test("with no copy to fall back on, a failed download is tried again on the next run", async () => {
+  const db = openDb(":memory:");
+  const source = fakeSectors({ NVDA: "Technology" });
+  const refresh = () => refreshSectors({ db, source, log: createEventLog(db, 1), now: () => new Date("2026-12-11T13:00:00.000Z") });
+  source.fail = true;
+  await refresh();
+  source.fail = false;
+  await refresh();
+  expect(source.calls).toBe(2);
+  expect(loadSectors(db).get("NVDA")?.sector).toBe("Technology");
 });
 
 test("a file with too few rows is treated as a failure", async () => {

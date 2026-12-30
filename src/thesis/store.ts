@@ -201,3 +201,8 @@ export function closedWithoutLesson(db: Db, sinceIso: string): Thesis[] {
     .all();
   return pending.map((p) => mustGet(db, p.id));
 }
+
+/** How many positions were sold to make room for a better idea at or after `sinceIso`. */
+export function swapsSince(db: Db, sinceIso: string): number {
+  return db.select({ id: theses.id }).from(theses).where(and(eq(theses.closeReason, "swapped"), gte(theses.closedAt, sinceIso))).all().length;
+}

@@ -2,7 +2,7 @@ import type { NewsItem, Position } from "../alpaca/types";
 import type { MarketContext, SignalSnapshot } from "../pipeline/signals";
 import type { Slot } from "../scheduler/schedule";
 import type { Lesson, ReviewRecord, Thesis } from "../thesis/types";
-import type { Portfolio } from "./types";
+import type { Holding, Portfolio } from "./types";
 
 export type Prompt = { system: string; user: string };
 
@@ -27,6 +27,12 @@ What has beaten the market, and what this bot leans on:
 - The market regime. market.regime is risk_off when SPY is below its 200-day average, caution when below only its 50-day, risk_on otherwise. The owner sets how much may be invested in each regime, and portfolio.targetInvestedPct is the cap in force now: invest up to it, whatever the regime. A weak market changes what you buy, not whether you buy. In risk_off or caution, favour leaders (stocks outperforming SPY, above their 50-day average) with a real catalyst, and keep stops honest. Do not hold cash only because the market is weak.
 
 Reading the data: prevClose is the last completed session's close in dollars. dayPct is the move since the previous close and prevDayPct is the move of the session before that. rsVsSpy20dPct is the stock's 20-session return minus SPY's. openingRange is today's first 15-minute bar; it is null before it closes and outside the session. highSinceEntry is the highest close since a held position was entered. Percentages are in percent units (2.5 means +2.5%). Prices are US dollars. Times are UTC. A null means the value was unavailable, not zero. spreadPct comes from a single exchange and is only a rough guide.`;
+
+const SWAP_RULES = `A full account: when openPositions is at maxOpenPositions, or cash does not cover one share, a buy only happens if a holding is sold for it. Then judge this idea against holdings, which lists what is held now:
+- Set swapFor to the symbol of the weakest holding only if you expect this stock to do clearly better from today's prices. Code sells that holding and then buys, in the same run.
+- Weak means: lagging SPY, no progress on its catalyst after days, little room left to its target, or low confidence. What was paid for it does not matter. Never swap out a leader that is still working just because it is up.
+- Code refuses the swap unless the holding has swappable true, portfolio.swapsLeftToday is above 0, and the new thesis's confidence is at least portfolio.swapMinConfidenceGain above the holding's. Do not raise a confidence to pass this: give the number you would give with an empty account.
+- A holding with sellingNow true is already being sold, which frees its slot and cash.`;
 
 const TRIAGE_TASK = `Task: triage. You are given stocks that are in play: source "news" had fresh headlines, source "scan" is among today's top gainers or most-traded stocks (it may have no headlines). For each one decide:
 - sameCompany: false if the headlines are about a different company than this stock's company (see the ground rules). Then material and pick are false too.
@@ -56,7 +62,11 @@ When the decision is "thesis", fill every field:
   - If the reason to buy is a breakout, one of them is a close back below the level it broke out of.
 - confidence: 0 to 1. An entry needs at least portfolio.minConfidence.
 
-enterNow: true when the setup is good at the current price; with idle cash in the portfolio, that is the default for a thesis you believe in. A stock in play still below its opening-range high is usually better watched and entered on a later run once it breaks out. Otherwise the thesis is watched and reviewed again every run, and can be entered later. When the decision is "pass", thesis is null and enterNow is false.
+enterNow: true when the setup is good at the current price; with idle cash in the portfolio, that is the default for a thesis you believe in. A stock in play still below its opening-range high is usually better watched and entered on a later run once it breaks out. Otherwise the thesis is watched and reviewed again every run, and can be entered later. When the decision is "pass", thesis is null, enterNow is false and swapFor is null.
+
+${SWAP_RULES}
+- If the account is full and no holding qualifies, pass. Lessons that say not to draft with a full account are about this case. They do not apply when you name a holding to swap out.
+- swapFor: null whenever there is room, or when enterNow is false.
 The lessons are post-mortems from this bot's earlier trades. Apply them.`;
 
 const REVIEW_TASK = `Task: review one open thesis against what has happened since the last review. A "watching" thesis is not held yet. An "active" thesis is a held position.
@@ -64,6 +74,7 @@ const REVIEW_TASK = `Task: review one open thesis against what has happened sinc
 - verdict: "keep" if the thesis stands as written. "revise" if it still holds but some fields should change: put only the changed fields in revision and null in the rest. "retire" if the thesis is dead: a held position is then sold in full, a watched one is dropped.
 - action: "none"; "enter" (watching only: buy now); "add" (active only: buy more, up to portfolio.maxAdds times per thesis); "trim" (active only: sell part, with trimFraction between 0 and 1); "exit" (active only: sell everything).
 - trimFraction: null unless the action is trim.
+- swapFor: null unless the action is enter and the account is full. See below.
 - whatChanged: what is different since the last review: news, price, or nothing.
 - reason: why this verdict and action, briefly.
 - confidence: your confidence in the thesis now, 0 to 1.
@@ -76,6 +87,9 @@ Selling on invalidation: the thesis's invalidation list is the sell rule for a h
 - The list is fixed while the position is held: leave invalidation null in a revision. A lesson about another trade does not add a sell rule to this one.
 Capital is limited: a held position lagging SPY (rsVsSpy20dPct well below 0) with no progress on its catalyst after several days is money that could be in a leader. Say so, and exit it when a better use exists.
 Putting cash to work: when the portfolio has idle cash and a held thesis is intact or working (price above the entry, trend holding), "add" is the right action; code sizes it up to portfolio.maxPositionPct of equity. An add or enter needs the thesis confidence (the stored one, not the one in this answer) at or above portfolio.minConfidence and the price at or below entryMaxPrice: if your view supports it, return verdict "revise" with the higher confidence or entryMaxPrice together with the action. For a watching thesis whose setup is valid now, "enter".
+For a watching thesis only (holdings is null for a held one):
+${SWAP_RULES}
+- A full account alone is not a reason to retire a watch whose setup is intact: a holding may become swappable, or be sold, before the watch expires. Keep it without repeating "enter".
 Do not churn: with no new information and a small move, do not sell. Selling needs a reason in the thesis.
 If run.canTrade is false (before the open or after the close) actions are recorded but not executed. Give your honest view anyway.
 The lessons are post-mortems from this bot's earlier trades. Apply them.`;
@@ -86,7 +100,7 @@ const POSTMORTEM_TASK = `Task: post-mortem. This thesis is closed. Compare what 
 - happened: what actually happened to the stock and to the position, in one or two sentences. Use the measured result and the review history, not a guess.
 - lesson: one or two sentences the bot can apply to future trades. Make it specific and checkable ("a guidance raise that fades by the close on heavy volume is not worth holding overnight"), not a platitude ("be careful with earnings"). If the outcome was mostly luck or market drift, say that instead of inventing a lesson.
 
-closeReason says how it ended: stop (the broker stop filled), thesis_exit (a review chose to sell), invalidated (a review retired the thesis), expired (never entered and timed out, or past its review date), intraday_close (sold at the last tick of the day), manual (the position was closed outside the bot).
+closeReason says how it ended: stop (the broker stop filled), thesis_exit (a review chose to sell), invalidated (a review retired the thesis), expired (never entered and timed out, or past its review date), intraday_close (sold at the last tick of the day), manual (the position was closed outside the bot), swapped (sold to make room for a better idea while the account was full; judge whether the sale was right for this stock).
 An outcome of unknown means the trade record is incomplete. Returns include all recorded fills before fees. An outcome of not_entered means the bot watched and never bought. The lesson is then about the selection or the entry terms: was the idea wrong, or was the entry price too tight for a move that happened anyway?
 Your lesson is shown to future thesis drafts and reviews.`;
 
@@ -163,6 +177,7 @@ export function draftPrompt(a: {
   snapshot: SignalSnapshot;
   market: MarketContext;
   portfolio: Portfolio;
+  holdings: Holding[];
   lessons: { forSymbol: Lesson[]; recent: Lesson[] };
 }): Prompt {
   return {
@@ -177,6 +192,7 @@ export function draftPrompt(a: {
       snapshot: a.snapshot,
       market: a.market,
       portfolio: a.portfolio,
+      holdings: a.holdings,
       lessons: lessonsForPrompt(a.lessons),
     }),
   };
@@ -195,6 +211,8 @@ export function reviewPrompt(a: {
   position: Position | null;
   market: MarketContext;
   portfolio: Portfolio;
+  /** Only for a watching thesis, which may need one of them sold to get in. */
+  holdings: Holding[] | null;
   lessons: { forSymbol: Lesson[]; recent: Lesson[] };
 }): Prompt {
   const { thesis } = a;
@@ -231,6 +249,7 @@ export function reviewPrompt(a: {
       position: a.position,
       market: a.market,
       portfolio: a.portfolio,
+      holdings: a.holdings,
       lessons: lessonsForPrompt(a.lessons),
     }),
   };

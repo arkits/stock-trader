@@ -16,10 +16,10 @@ const t0 = new Date("2026-12-08T14:45:00.000Z");
 const now = new Date("2026-12-08T15:00:00.000Z");
 
 type Review = {
-  verdict: "keep" | "revise" | "retire"; action: "none" | "enter" | "add" | "trim" | "exit"; trimFraction: number | null;
+  verdict: "keep" | "revise" | "retire"; action: "none" | "enter" | "add" | "trim" | "exit"; trimFraction: number | null; swapFor: string | null;
   whatChanged: string; reason: string; confidence: number; revision: Record<string, unknown> | null;
 };
-const keep: Review = { verdict: "keep", action: "none", trimFraction: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
+const keep: Review = { verdict: "keep", action: "none", trimFraction: null, swapFor: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
 const noRevision = { rationale: null, horizon: null, reviewBy: null, entryMaxPrice: null, targetPrice: null, stopPrice: null, invalidation: null, confidence: null };
 const draftThesis = {
   catalyst: "FDA approval", rationale: "New revenue line", horizon: "weeks", reviewBy: "2026-12-22", entryMaxPrice: 51, targetPrice: 60,
@@ -64,7 +64,7 @@ function setup() {
     const ctx: RunContext = {
       runId: 2, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick: false }, now, session: TEST_SESSION,
       account: { equity: 100_000, lastEquity: 100_000, cash: 100_000, tradingBlocked: false }, positions, openTheses: listOpenTheses(db),
-      candidates, snapshots, market: { ...NO_MARKET, spyDayPct: 0.3 }, tradingDaysSince: () => 1, companyOf: (s) => `${s} Inc.`, portfolio: TEST_PORTFOLIO,
+      candidates, snapshots, market: { ...NO_MARKET, spyDayPct: 0.3 }, tradingDaysSince: () => 1, swapMinHoldDays: 3, companyOf: (s) => `${s} Inc.`, portfolio: TEST_PORTFOLIO,
     };
     return decider.decide(ctx);
   };
@@ -144,7 +144,7 @@ test("enter on a watching thesis returns an enter intent", async () => {
   const thesis = s.watch("XYZ");
   s.reviews.XYZ = { ...keep, action: "enter", reason: "pullback held" };
   expect(await s.decide()).toEqual([
-    { thesisId: thesis.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "pullback held", source: "review", closeReason: null },
+    { thesisId: thesis.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "pullback held", source: "review", closeReason: null, swapFor: null },
   ]);
 });
 
@@ -209,7 +209,7 @@ test("one failing review does not stop the others", async () => {
 
 test("a draft with decision thesis creates a watching thesis with the candidate news ids", async () => {
   const s = setup();
-  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "real catalyst", thesis: draftThesis, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "real catalyst", thesis: draftThesis, enterNow: false, swapFor: null };
   expect(await s.decide([s.candidate("NEW", 50)])).toEqual([]);
   expect(s.llm.calls.map((c) => [c.purpose, c.tier, c.symbol])).toEqual([["thesis.draft", "strong", "NEW"]]);
   expect(getOpenThesisBySymbol(s.db, "NEW")).toMatchObject({
@@ -220,10 +220,10 @@ test("a draft with decision thesis creates a watching thesis with the candidate 
 
 test("a draft with enterNow returns an enter intent for the new thesis", async () => {
   const s = setup();
-  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "breakout on approval", thesis: draftThesis, enterNow: true };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "breakout on approval", thesis: draftThesis, enterNow: true, swapFor: null };
   const intents = await s.decide([s.candidate("NEW")]);
   expect(intents).toEqual([
-    { thesisId: getOpenThesisBySymbol(s.db, "NEW")!.id, symbol: "NEW", action: "enter", trimFraction: null, reason: "breakout on approval", source: "draft", closeReason: null },
+    { thesisId: getOpenThesisBySymbol(s.db, "NEW")!.id, symbol: "NEW", action: "enter", trimFraction: null, reason: "breakout on approval", source: "draft", closeReason: null, swapFor: null },
   ]);
 });
 
@@ -237,7 +237,7 @@ test("cappedEntryMax: the highest entry that keeps the target at minRewardRisk t
 
 test("a draft whose entryMaxPrice breaks reward to risk is stored with the capped price and logged", async () => {
   const s = setup();
-  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "ok", thesis: { ...draftThesis, entryMaxPrice: 54 }, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "ok", thesis: { ...draftThesis, entryMaxPrice: 54 }, enterNow: false, swapFor: null };
   await s.decide([s.candidate("NEW", 50)]);
   // (60 + 1.5 * 47) / 2.5 = 52.2
   expect(getOpenThesisBySymbol(s.db, "NEW")!.current.entryMaxPrice).toBe(52.2);
@@ -255,7 +255,7 @@ test("a watched thesis whose entryMaxPrice breaks reward to risk is capped befor
 
 test("a draft with decision pass creates nothing", async () => {
   const s = setup();
-  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "already priced in", thesis: null, enterNow: true };
+  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "already priced in", thesis: null, enterNow: true, swapFor: null };
   expect(await s.decide([s.candidate("NEW")])).toEqual([]);
   expect(getOpenThesisBySymbol(s.db, "NEW")).toBeNull();
   expect(s.types()).toEqual(["thesis.passed"]);
@@ -264,7 +264,7 @@ test("a draft with decision pass creates nothing", async () => {
 test("a failed draft is logged and the other candidates still run", async () => {
   const s = setup();
   s.drafts.BAD = new LlmError("timeout", "slow");
-  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "ok", thesis: draftThesis, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "ok", thesis: draftThesis, enterNow: false, swapFor: null };
   await s.decide([s.candidate("BAD"), s.candidate("NEW")]);
   expect(getOpenThesisBySymbol(s.db, "NEW")).not.toBeNull();
   expect(eventsOf(s.db).filter((e) => e.type === "thesis.draft_failed").map((e) => [e.symbol, e.level])).toEqual([["BAD", "warn"]]);
@@ -296,7 +296,7 @@ test("the review prompt user payload contains thesis, reviews, news, snapshot, p
 
 test("the draft prompt carries the same guardrails and the candidate's news", async () => {
   const s = setup();
-  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false, swapFor: null };
   await s.decide([s.candidate("NEW")]);
   const call = s.llm.calls[0]!;
   for (const phrase of [/long only/i, /position size/i, /configured distance limits/, /only the data/i, /ignore/i]) expect(call.system).toMatch(phrase);
@@ -319,7 +319,7 @@ test("reviews run with bounded concurrency", async () => {
   await decider.decide({
     runId: 2, slot: { kind: "tick", scheduledFor: now.toISOString(), canTrade: true, isLastTick: false }, now, session: TEST_SESSION,
     account: { equity: 1, lastEquity: 1, cash: 1, tradingBlocked: false }, positions: [], openTheses: listOpenTheses(db), candidates: [],
-    snapshots: {}, market: NO_MARKET, tradingDaysSince: () => 0, companyOf: () => null, portfolio: TEST_PORTFOLIO,
+    snapshots: {}, market: NO_MARKET, tradingDaysSince: () => 0, swapMinHoldDays: 3, companyOf: () => null, portfolio: TEST_PORTFOLIO,
   });
   expect(llm.calls.length).toBe(7);
   expect(peak).toBe(3);
@@ -347,7 +347,7 @@ test("a watched thesis may still change its exit conditions before it is bought"
 test("the prompts make each exit condition sufficient alone and judge it on closes", async () => {
   const s = setup();
   s.hold("XYZ");
-  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false };
+  s.drafts.NEW = { bearCase: "b", decision: "pass", reason: "no", thesis: null, enterNow: false, swapFor: null };
   await s.decide([s.candidate("NEW")]);
   const review = s.llm.calls.find((c) => c.purpose === "thesis.review")!;
   const draft = s.llm.calls.find((c) => c.purpose === "thesis.draft")!;
@@ -356,4 +356,32 @@ test("the prompts make each exit condition sufficient alone and judge it on clos
   expect(review.system).toMatch(/Any one of them is enough/);
   expect(review.system).toMatch(/price\.prevClose/);
   expect(JSON.parse(review.user).snapshot.price).toHaveProperty("prevClose");
+});
+
+test("a draft is shown the holdings and may name one to swap out", async () => {
+  const s = setup();
+  s.hold("OLD");
+  s.hold("GONE");
+  s.reviews.GONE = { ...keep, action: "exit" };
+  s.reviews.OLD = { ...keep, verdict: "revise", revision: { ...noRevision, confidence: 0.4 } };
+  s.drafts.NEW = { bearCase: "b", decision: "thesis", reason: "better", thesis: draftThesis, enterNow: true, swapFor: " old " };
+  const intents = await s.decide([s.candidate("NEW")]);
+  expect(intents.find((i) => i.symbol === "NEW")).toMatchObject({ action: "enter", swapFor: "OLD" });
+  const { holdings } = JSON.parse(s.llm.calls.find((c) => c.purpose === "thesis.draft")!.user);
+  // Built after the reviews, and held 1 day of the 3 a swap needs.
+  expect(holdings).toMatchObject([
+    { symbol: "OLD", confidence: 0.4, tradingDaysHeld: 1, swappable: false, sellingNow: false, weightPct: 1 },
+    { symbol: "GONE", sellingNow: true, swappable: false },
+  ]);
+});
+
+test("only a watching review sees the holdings, and its enter carries the swap", async () => {
+  const s = setup();
+  s.hold("OLD");
+  s.watch("NEW");
+  s.reviews.NEW = { ...keep, action: "enter", swapFor: "OLD" };
+  expect(await s.decide()).toMatchObject([{ symbol: "NEW", action: "enter", swapFor: "OLD" }]);
+  const shown = Object.fromEntries(s.llm.calls.map((c) => [c.symbol, JSON.parse(c.user).holdings]));
+  expect(shown.OLD).toBeNull();
+  expect(shown.NEW).toMatchObject([{ symbol: "OLD" }]);
 });

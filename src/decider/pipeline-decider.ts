@@ -10,7 +10,7 @@ import type { Thesis, ThesisFields } from "../thesis/types";
 import { type DraftCooldown, draftCooldown } from "./draft-cooldown";
 import { draftPrompt, reviewPrompt } from "./prompts";
 import { DraftSchema, type Review, ReviewSchema } from "./schemas";
-import type { Candidate, Decider, Intent, RunContext } from "./types";
+import type { Candidate, Decider, Holding, Intent, RunContext } from "./types";
 
 const clamp01 = (n: number): number => Math.min(1, Math.max(0, n));
 
@@ -24,6 +24,30 @@ export function cappedEntryMax(f: Pick<ThesisFields, "entryMaxPrice" | "targetPr
   const ceiling = floorPrice((f.targetPrice + minRewardRisk * f.stopPrice) / (1 + minRewardRisk));
   if (!(ceiling > f.stopPrice) || f.entryMaxPrice <= ceiling) return null;
   return ceiling;
+}
+
+/** A symbol as the model wrote it, or null. Whether it is held and may be sold is checked when the order is placed. */
+const symbolOf = (s: string | null): string | null => s?.trim().toUpperCase() || null;
+
+/** What the account holds, for a prompt that may have to name the weakest of them. Read fresh, after any review. */
+export function holdingsFor(db: Db, ctx: RunContext, selling: Set<string>): Holding[] {
+  return listOpenTheses(db).flatMap((t) => {
+    const position = ctx.positions.find((p) => p.symbol === t.symbol && p.qty >= 1);
+    if (t.status !== "active" || !position) return [];
+    const snap = ctx.snapshots[t.symbol];
+    const last = snap?.price.last ?? position.currentPrice;
+    const distance = (to: number) => (last ? (to / last - 1) * 100 : null);
+    const tradingDaysHeld = t.enteredAt === null ? 0 : ctx.tradingDaysSince(t.enteredAt);
+    const sellingNow = selling.has(t.symbol);
+    return [{
+      symbol: t.symbol, catalyst: t.current.catalyst, horizon: t.current.horizon, reviewBy: t.current.reviewBy, confidence: t.current.confidence,
+      weightPct: ctx.portfolio.equity > 0 ? (position.marketValue / ctx.portfolio.equity) * 100 : 0,
+      tradingDaysHeld, unrealizedPlPct: position.unrealizedPlPct,
+      toTargetPct: distance(t.current.targetPrice), toStopPct: distance(t.current.stopPrice),
+      ret5dPct: snap?.trend.ret5dPct ?? null, rsVsSpy20dPct: snap?.trend.rsVsSpy20dPct ?? null,
+      sellingNow, swappable: !sellingNow && tradingDaysHeld >= ctx.swapMinHoldDays,
+    }];
+  });
 }
 
 /**
@@ -72,7 +96,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     });
   }
 
-  async function review(ctx: RunContext, original: Thesis): Promise<Intent[]> {
+  async function review(ctx: RunContext, original: Thesis, holdings: Holding[]): Promise<Intent[]> {
     let thesis = original;
     const { symbol, id: thesisId } = thesis;
     // A watched thesis written before the reward-to-risk rule (or under a looser setting) is brought in line first,
@@ -93,7 +117,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     const prompt = reviewPrompt({
       now: ctx.now, slot: ctx.slot, thesis, company: ctx.companyOf(symbol), tradingDaysOpen: ctx.tradingDaysSince(thesis.createdAt), reviews, news,
       counts: headlineCounts(db, symbol, ctx.now), snapshot, position: ctx.positions.find((p) => p.symbol === symbol) ?? null,
-      market: ctx.market, portfolio: ctx.portfolio, lessons: lessonsFor(db, symbol),
+      market: ctx.market, portfolio: ctx.portfolio, holdings: thesis.status === "watching" ? holdings : null, lessons: lessonsFor(db, symbol),
     });
 
     let result: Awaited<ReturnType<typeof llm.generate<Review>>>;
@@ -158,7 +182,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
       case "none":
         return [];
       case "enter":
-        return thesis.status === "watching" ? intent("enter") : invalid("enter proposed for a thesis that is already held");
+        return thesis.status === "watching" ? intent("enter", { swapFor: symbolOf(r.swapFor) }) : invalid("enter proposed for a thesis that is already held");
       case "add":
         return thesis.status === "active" ? intent("add") : invalid("add proposed for a thesis that is not held");
       case "exit":
@@ -172,7 +196,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     }
   }
 
-  async function draft(ctx: RunContext, candidate: Candidate, cache: ReturnType<typeof draftCooldown>): Promise<Intent[]> {
+  async function draft(ctx: RunContext, candidate: Candidate, holdings: Holding[], cache: ReturnType<typeof draftCooldown>): Promise<Intent[]> {
     const { symbol } = candidate;
     const check = cache.check(candidate);
     if (check?.match && mode === "enforce") {
@@ -181,7 +205,7 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
     }
     const prompt = draftPrompt({
       now: ctx.now, slot: ctx.slot, symbol, company: candidate.company, news: candidate.news, counts: headlineCounts(db, symbol, ctx.now),
-      snapshot: candidate.snapshot, market: ctx.market, portfolio: ctx.portfolio, lessons: lessonsFor(db, symbol),
+      snapshot: candidate.snapshot, market: ctx.market, portfolio: ctx.portfolio, holdings, lessons: lessonsFor(db, symbol),
     });
     let result;
     try {
@@ -227,19 +251,22 @@ export function createPipelineDecider(deps: { db: Db; llm: Llm; log: EventLog; c
       data: { ...thesis.current, catalystPrice: thesis.catalystPrice, enterNow: d.enterNow, reason: d.reason, bearCase: d.bearCase, llmCallId: result.callId },
     });
     if (!d.enterNow) return [];
-    return [{ thesisId: thesis.id, symbol, action: "enter", trimFraction: null, reason: d.reason, source: "draft", closeReason: null }];
+    return [{ thesisId: thesis.id, symbol, action: "enter", trimFraction: null, reason: d.reason, source: "draft", closeReason: null, swapFor: symbolOf(d.swapFor) }];
   }
 
   return {
     async decide(ctx) {
       // Re-read each thesis so a review never works from a copy that an earlier step in this run has changed.
       const theses = ctx.openTheses.map((t) => getThesis(db, t.id)).filter((t): t is Thesis => t !== null && t.status !== "closed");
-      const reviewed = await mapPool(theses, concurrency, (thesis) => review(ctx, thesis));
+      const before = holdingsFor(db, ctx, new Set());
+      const reviewed = await mapPool(theses, concurrency, (thesis) => review(ctx, thesis, before));
       const intents = reviewed.flat();
       const saleProposed = intents.some((i) => i.action === "exit" || i.action === "trim") ||
         (ctx.portfolio.openPositions >= ctx.portfolio.maxOpenPositions && listOpenTheses(db).some((t) => needsExit(t, ctx)));
       const cache = draftCooldown(db, ctx, saleProposed, mode);
-      const drafted = await mapPool(ctx.candidates, concurrency, (candidate) => draft(ctx, candidate, cache));
+      // Built again after the reviews: they may have changed a holding's confidence or decided to sell it.
+      const holdings = holdingsFor(db, ctx, new Set(intents.filter((i) => i.action === "exit").map((i) => i.symbol)));
+      const drafted = await mapPool(ctx.candidates, concurrency, (candidate) => draft(ctx, candidate, holdings, cache));
       cache.save();
       return [...intents, ...drafted.flat()];
     },

@@ -12,6 +12,8 @@ export type Intent = {
   reason: string;
   source: "review" | "draft" | "rule";
   closeReason: CloseReason | null;
+  /** For an "enter": the held symbol to sell first if, and only if, the account has no room for this buy. */
+  swapFor?: string | null;
 };
 
 /** A symbol that passed discovery and is worth one drafting call. `company` is its listed name, when known. */
@@ -33,6 +35,7 @@ export type RunContext = {
   companyOf: (symbol: string) => string | null;
   /** How much of the account is at work, shown to the model so it knows how much idle cash there is to deploy. */
   portfolio: Portfolio;
+  swapMinHoldDays: number;
 };
 
 export type Portfolio = {
@@ -50,6 +53,28 @@ export type Portfolio = {
   maxStopPct: number;
   minConfidence: number;
   minRewardRisk: number;
+  swapsLeftToday: number;
+  swapMinConfidenceGain: number;
+};
+
+/** One held position, as shown to the model when it may have to name one to swap out. */
+export type Holding = {
+  symbol: string;
+  catalyst: string;
+  horizon: string;
+  reviewBy: string;
+  confidence: number;
+  weightPct: number;
+  tradingDaysHeld: number;
+  unrealizedPlPct: number;
+  toTargetPct: number | null;
+  toStopPct: number | null;
+  ret5dPct: number | null;
+  rsVsSpy20dPct: number | null;
+  /** Already being sold in this run, so its slot and cash are on their way. */
+  sellingNow: boolean;
+  /** Held long enough to be swapped out. */
+  swappable: boolean;
 };
 
 /**

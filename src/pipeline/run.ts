@@ -15,7 +15,7 @@ import { getRisk, investedCapFor } from "../risk/settings";
 import type { RunHandler } from "../scheduler/runner";
 import { applyRules, portfolioFor } from "./decision";
 import { writePostmortems } from "../thesis/postmortem";
-import { lastReviews, listOpenTheses } from "../thesis/store";
+import { lastReviews, listOpenTheses, swapsSince } from "../thesis/store";
 import { discover } from "./discovery";
 import { type LivePrice, livePrice } from "./live-price";
 import { ingestNews } from "./news";
@@ -137,9 +137,10 @@ export function createRunHandler(deps: AppDeps): RunHandler {
     const calendar = await deps.trading.getCalendar(etDate(new Date(firstDay)), etDate(now));
     const tradingDaysSince = (iso: string) => tradingDaysBetween(calendar, iso, now.toISOString());
     const positions = await deps.trading.getPositions();
-    const portfolio = portfolioFor({ account, positions, market }, risk);
+    const portfolio = portfolioFor({ account, positions, market }, risk, swapsSince(db, session?.open ?? now.toISOString()));
     const ctx: RunContext = {
       runId, slot, now, session, account, positions, openTheses, candidates, snapshots, market, tradingDaysSince, companyOf, portfolio,
+      swapMinHoldDays: risk.swapMinHoldDays,
     };
     const proposed = await deps.deciderFor(log).decide(ctx);
     const intents = applyRules(ctx, proposed, db, log, risk, inSession());

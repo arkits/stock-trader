@@ -41,7 +41,7 @@ export type RiskInput = {
   committedCash: number;
   /** Entries filled since today's open. */
   entriesToday: number;
-  /** A thesis on this symbol was stopped out within the cooldown. */
+  /** A thesis on this symbol was stopped or swapped out within the cooldown. */
   stoppedOutRecently: boolean;
   minutesToClose: number | null;
   dailyLossHalted?: boolean;
@@ -115,7 +115,7 @@ export function evaluate(input: RiskInput): RiskDecision {
     return reject("max_open_positions", `${openPositions} positions open, the limit is ${s.maxOpenPositions}`);
   }
   if (isEnter && input.stoppedOutRecently) {
-    return reject("cooldown", `${intent.symbol} was stopped out within ${s.cooldownTradingDays} trading day(s)`);
+    return reject("cooldown", `${intent.symbol} was stopped or swapped out within ${s.cooldownTradingDays} trading day(s)`);
   }
   const { confidence, entryMaxPrice } = thesis.current;
   const stopPrice = roundPrice(thesis.current.stopPrice);

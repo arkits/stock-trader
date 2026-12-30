@@ -1,10 +1,11 @@
-import { saveRiskOverrides } from "../risk/settings";
+import { eq } from "drizzle-orm";
+import { type RiskOverrides, saveRiskOverrides } from "../risk/settings";
 import { expect, test } from "bun:test";
 import { createApp, type AppDeps } from "../app";
 import { createFakeAlpaca } from "../alpaca/fake";
 import { AlpacaError, type NewsItem } from "../alpaca/types";
 import { openDb } from "../db";
-import { equitySnapshots, lessons, orders, runs } from "../db/schema";
+import { equitySnapshots, lessons, orders, runs, theses } from "../db/schema";
 import { getSetting, setSetting } from "../db/settings";
 import type { Decider, Intent } from "../decider/types";
 import { createFakeLlm } from "../llm/fake";
@@ -12,12 +13,12 @@ import { LlmError, type LlmRequest } from "../llm/types";
 import type { RunOutcome } from "../scheduler/runner";
 import type { Slot } from "../scheduler/schedule";
 import { TEST_FIELDS, TEST_SESSION, dailyHistory, eventsOf, fakeSectors, testConfig } from "../testing";
-import { closeThesis, createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered } from "../thesis/store";
+import { closeThesis, createThesis, getOpenThesisBySymbol, getThesis, listTheses, markEntered, swapsSince } from "../thesis/store";
 import { createRunHandler } from "./run";
 
-const keep = { verdict: "keep", action: "none", trimFraction: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
+const keep = { verdict: "keep", action: "none", trimFraction: null, swapFor: null, whatChanged: "nothing", reason: "intact", confidence: 0.7, revision: null };
 const draft = (over: Record<string, unknown> = {}, enterNow = true) => ({
-  bearCase: "the move could fade", decision: "thesis", reason: "clean catalyst", enterNow,
+  bearCase: "the move could fade", decision: "thesis", reason: "clean catalyst", enterNow, swapFor: null,
   thesis: {
     catalyst: "Raised guidance", rationale: "Estimates move up", horizon: "days", reviewBy: "2026-12-15", entryMaxPrice: 101, targetPrice: 112,
     stopPrice: 96, invalidation: ["Guidance walked back"], confidence: 0.7, ...over,
@@ -634,4 +635,106 @@ test("a fresh account breach between two buys latches the halt before the second
   expect(bought()).toEqual(["XYZ"]);
   expect(rules()).toEqual([["ABC", "daily_loss_limit"]]);
   expect(getSetting(s.db, "loss_halted_on")).toBe(TEST_SESSION.date);
+});
+
+/** A full account (one slot) holding ABC since yesterday, and a decider that wants XYZ in its place. */
+function swap(over: { hold?: number; confidence?: number; risk?: RiskOverrides; swapFor?: string | null; env?: Record<string, string>; during?: (s: ReturnType<typeof setup>) => void } = {}) {
+  const intents: Intent[] = [];
+  const s = setup({ env: over.env, deciderFor: () => ({ decide: async () => (over.during?.(s), intents) }) });
+  saveRiskOverrides(s.db, { maxOpenPositions: 1, swapMinHoldDays: 1, ...over.risk });
+  s.fake.state.account.cash = 20;
+  const old = createThesis(s.db, { symbol: "ABC", fields: { ...TEST_FIELDS, confidence: over.hold ?? 0.5 }, runId: 0, catalystPrice: 100, now: s.clock.t });
+  markEntered(s.db, old.id, { price: 100, qty: 40, now: new Date("2026-12-07T15:00:00.000Z") });
+  s.fake.state.positions = [{ symbol: "ABC", qty: 40, avgEntryPrice: 100, marketValue: 4000, currentPrice: 100, unrealizedPlPct: 0 }];
+  const next = createThesis(s.db, { symbol: "XYZ", fields: { ...TEST_FIELDS, confidence: over.confidence ?? 0.7 }, runId: 0, catalystPrice: 100, now: s.clock.t });
+  intents.push({ thesisId: next.id, symbol: "XYZ", action: "enter", trimFraction: null, reason: "better", source: "draft", closeReason: null, swapFor: over.swapFor === undefined ? "ABC" : over.swapFor });
+  const traded = () => s.fake.state.orders.filter((o) => o.type !== "stop").map((o) => [o.side, o.symbol, o.qty]);
+  const refused = () => s.events().filter((e) => e.type === "risk.rejected").map((e) => e.data as { rule: string; swapRefused: string | null });
+  return { s, old, next, traded, refused };
+}
+
+test("a full account sells the named holding, then buys with the proceeds, and protects the new position", async () => {
+  const { s, old, next, traded, refused } = swap();
+  const outcome = await s.tick();
+  expect(outcome.status).toBe("ok");
+  // $20 of cash plus $4,000 from the sale buys 40 shares at a limit of $100.20.
+  expect(traded()).toEqual([["sell", "ABC", 40], ["buy", "XYZ", 40]]);
+  expect(getThesis(s.db, old.id)).toMatchObject({ status: "closed", closeReason: "swapped", exitPrice: 100 });
+  expect(getThesis(s.db, next.id)).toMatchObject({ status: "active", qty: 40 });
+  expect(s.openStops("XYZ").map((o) => o.qty)).toEqual([40]);
+  expect(s.openStops("ABC")).toEqual([]);
+  expect(refused()).toEqual([]);
+});
+
+test("a swap is refused, and nothing is sold, when a condition for it is not met", async () => {
+  for (const [over, why] of [
+    [{ hold: 0.65 }, "is not 0.1 above"],
+    [{ risk: { swapMinHoldDays: 2 } }, "a swap needs 2"],
+    [{ swapFor: "NOPE" }, "NOPE is not held"],
+    [{ risk: { maxPositionPct: 0.0005 } }, "zero_size"],
+  ] as const) {
+    const { s, old, traded, refused } = swap(over);
+    await s.tick();
+    expect(traded()).toEqual([]);
+    expect(refused()).toMatchObject([{ rule: "max_open_positions", swapRefused: expect.stringContaining(why) }]);
+    expect(getThesis(s.db, old.id)!.status).toBe("active");
+    expect(s.openStops("ABC").length).toBe(1);
+  }
+});
+
+test("a buy refused for another reason never triggers the sale", async () => {
+  const { s, traded, refused } = swap({ during: (s) => { s.fake.state.trades.XYZ = 99; } });
+  await s.tick();
+  expect(traded()).toEqual([]);
+  expect(refused()).toMatchObject([{ rule: "price_dropped", swapRefused: null }]);
+});
+
+test("with room in the account the buy goes ahead and the named holding is kept", async () => {
+  const { s, old, traded } = swap({ risk: { maxOpenPositions: 2 } });
+  s.fake.state.account.cash = 50_000;
+  await s.tick();
+  expect(traded().map((o) => o[1])).toEqual(["XYZ"]);
+  expect(getThesis(s.db, old.id)!.status).toBe("active");
+});
+
+test("a price that falls during the sale blocks the buy; the watch stays for the next run", async () => {
+  const { s, next, traded, refused } = swap();
+  const submit = s.app.deps.trading.submitOrder;
+  s.app.deps.trading.submitOrder = (req) => {
+    if (req.symbol === "ABC" && req.type === "market") s.fake.state.trades.XYZ = 99;
+    return submit(req);
+  };
+  await s.tick();
+  expect(traded()).toEqual([["sell", "ABC", 40]]);
+  expect(refused()).toMatchObject([{ rule: "price_dropped" }]);
+  expect(getThesis(s.db, next.id)!.status).toBe("watching");
+});
+
+test("one swap a day: the second is refused, and the stock just sold cannot be bought straight back", async () => {
+  const { s, old } = swap();
+  await s.tick();
+  expect(swapsSince(s.db, TEST_SESSION.open)).toBe(1);
+  const again = createThesis(s.db, { symbol: "ABC", fields: { ...TEST_FIELDS, confidence: 0.95 }, runId: 0, catalystPrice: 100, now: s.clock.t });
+  expect(again.id).not.toBe(old.id);
+  const intent: Intent = { thesisId: again.id, symbol: "ABC", action: "enter", trimFraction: null, reason: "back", source: "draft", closeReason: null, swapFor: "XYZ" };
+  s.app.deps.deciderFor = () => ({ decide: async () => [intent] });
+  s.advance(15);
+  // Any hold time passes here, so the daily limit is what refuses it.
+  saveRiskOverrides(s.db, { maxOpenPositions: 1, swapMinHoldDays: 1 });
+  s.db.update(theses).set({ enteredAt: "2026-12-07T15:00:00.000Z" }).where(eq(theses.symbol, "XYZ")).run();
+  await s.tick();
+  const last = s.events().filter((e) => e.type === "risk.rejected").at(-1)!.data as { swapRefused: string };
+  expect(last.swapRefused).toContain("1 swap(s) today");
+  saveRiskOverrides(s.db, { maxOpenPositions: 5, swapMinHoldDays: 1 });
+  s.advance(15);
+  await s.tick();
+  expect(s.events().filter((e) => e.type === "risk.rejected").at(-1)!.data).toMatchObject({ rule: "cooldown" });
+});
+
+test("a dry run logs both sides of a swap and sends neither", async () => {
+  const { s, old, traded } = swap({ env: { DRY_RUN: "true" } });
+  await s.tick();
+  expect(traded()).toEqual([]);
+  expect(s.events().filter((e) => e.type === "order.blocked").map((e) => e.symbol)).toEqual(["ABC", "XYZ"]);
+  expect(getThesis(s.db, old.id)!.status).toBe("active");
 });

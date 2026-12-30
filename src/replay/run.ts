@@ -10,6 +10,7 @@ import { applyRules, portfolioFor } from "../pipeline/decision";
 import { reconcile } from "../pipeline/reconcile";
 import { checkDailyLoss, executeIntents } from "../pipeline/trade";
 import { getRisk, RISK_DEFAULTS, type RiskOverrides, saveRiskOverrides } from "../risk/settings";
+import { swapsSince } from "../thesis/store";
 import type { Archive, Fill } from "./archive";
 import { type Execution, minute, replayBroker, round } from "./broker";
 import { inputs } from "./frame";
@@ -101,7 +102,8 @@ async function simulate(db: Db, archive: Archive, opts: Options) {
     const tradingDaysSince = (iso: string) => tradingDaysBetween(calendar, iso, frame.at);
     const ctx: RunContext = {
       ...evidence, runId, session, slot, account, positions, tradingDaysSince,
-      portfolio: portfolioFor({ account, positions, market }, risk),
+      portfolio: portfolioFor({ account, positions, market }, risk, swapsSince(db, session.open)),
+      swapMinHoldDays: risk.swapMinHoldDays,
     };
     const policy = fresh ?? (opts.mode === "momentum" ? momentum(ctx, risk) : recorded(frame, ctx, divergences));
     if (opts.mode === "fresh" && calls + ctx.openTheses.length + ctx.candidates.length > opts.maxCalls) {

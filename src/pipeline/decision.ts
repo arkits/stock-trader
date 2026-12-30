@@ -6,7 +6,7 @@ import { mergeIntents, ruleIntents } from "../thesis/rules";
 import { listOpenTheses, reviseThesis } from "../thesis/store";
 import { trailingStop } from "../thesis/trailing";
 
-export function portfolioFor({ account, positions, market }: Pick<RunContext, "account" | "positions" | "market">, risk: RiskSettings): Portfolio {
+export function portfolioFor({ account, positions, market }: Pick<RunContext, "account" | "positions" | "market">, risk: RiskSettings, swapsToday: number): Portfolio {
   const investedNow = positions.reduce((sum, p) => sum + p.marketValue, 0);
   return {
     equity: account.equity,
@@ -21,6 +21,7 @@ export function portfolioFor({ account, positions, market }: Pick<RunContext, "a
     minConfidence: risk.minConfidence,
     minStopPct: risk.minStopPct * 100, maxStopPct: risk.maxStopPct * 100,
     minRewardRisk: risk.minRewardRisk,
+    swapsLeftToday: Math.max(0, risk.maxSwapsPerDay - swapsToday), swapMinConfidenceGain: risk.swapMinConfidenceGain,
   };
 }
 

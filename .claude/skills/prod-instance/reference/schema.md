@@ -11,7 +11,7 @@ Source of truth: `src/db/schema.ts`. Column names are snake_case in SQL. All tim
 | `llm_calls` | Every model call | `run_id, ts, provider, model, tier` cheap\|strong · `purpose` · `symbol, thesis_id` (null for `thesis.draft`) · `system_prompt, user_prompt, raw_response, parsed` · `ok, error` · `input_tokens, output_tokens, cost_usd, latency_ms` |
 | `news` | Ingested Alpaca news articles | `id` (Alpaca id) · `created_at, headline, summary, source, url` · `symbols` JSON array · `run_id` |
 | `news_symbols` | news ↔ symbol join | `news_id, symbol` |
-| `theses` | One trade idea on one symbol; at most one non-closed per symbol | `status` watching\|active\|closed · `close_reason` stop\|thesis_exit\|invalidated\|expired\|intraday_close\|manual · `current_version` · `catalyst_price, entry_price, entry_stop_price, entered_at, qty, adds, exit_price` |
+| `theses` | One trade idea on one symbol; at most one non-closed per symbol | `status` watching\|active\|closed · `close_reason` stop\|thesis_exit\|invalidated\|expired\|intraday_close\|manual\|swapped · `current_version` · `catalyst_price, entry_price, entry_stop_price, entered_at, qty, adds, exit_price` |
 | `thesis_versions` | Each revision of a thesis | `thesis_id, version, run_id` · `catalyst, rationale` · `horizon` intraday\|days\|weeks\|months · `review_by` · `entry_max_price, target_price, stop_price` · `invalidation` JSON · `confidence` · `news_ids` JSON |
 | `thesis_reviews` | A model review of an open thesis | `thesis_id, run_id, ts, version_reviewed, tier, price` · `verdict` keep\|revise\|retire · `action` none\|enter\|add\|trim\|exit · `trim_fraction` · `what_changed, reason, confidence` · `resulting_version` · `llm_call_id` |
 | `orders` | Every order the bot sent | `client_order_id, alpaca_order_id, thesis_id, run_id, symbol` · `side` buy\|sell · `role` entry\|add\|trim\|exit\|stop · `type` market\|limit\|stop · `qty, limit_price, stop_price` · `status` (Alpaca status text) · `submitted_at, filled_at, filled_qty, filled_avg_price` · `raw` JSON |
@@ -30,7 +30,7 @@ Run ids have gaps (slot claims that lost a race); don't infer a count from `max(
 - run: `run.started`, `run.preflight` (data.gate tells whether orders are allowed), `run.finished`, `run.failed`, `scheduler.error`
 - news/discovery: `news.ingested`, `triage.result`, `triage.failed`, `triage.unknown_symbol`, `discovery.filtered`, `discovery.skipped`, `discovery.scan_failed`
 - thesis: `thesis.created`, `thesis.passed`, `thesis.draft_failed`, `thesis.create_failed`, `thesis.reviewed`, `thesis.review_failed`, `thesis.revision_ignored`, `thesis.entered`, `thesis.adopted`, `thesis.stop_clamped`, `thesis.expired`, `thesis.closed`, `thesis.postmortem`, `postmortem.failed`
-- risk/intents: `risk.approved`, `risk.rejected`, `risk.daily_loss_limit`, `intent.deferred`, `intent.dropped`, `intent.invalid`
+- risk/intents: `risk.approved`, `risk.rejected`, `risk.daily_loss_limit`, `swap.approved` (a refused swap is in `risk.rejected` data.swapRefused), `intent.deferred`, `intent.dropped`, `intent.invalid`
 - orders: `order.submitted`, `order.filled`, `order.unfilled`, `order.cancelled_unfilled`, `order.blocked`, `order.capped`, `order.skipped`, `order.recovered`, `order.fill_orphaned`, `stop.rejected`
 - reconcile: `reconcile.qty_adjusted`, `reconcile.order_missing`, `reconcile.orphan_order`, `reconcile.short_position`, `reconcile.cancel_skipped`, `reconcile.dust`
 - other: `settings.changed`, `alert.sent`, `api.error`, `summary.daily`, `server.started`, `server.stopping`, `server.stopped`
